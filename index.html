@@ -3108,7 +3108,18 @@ body.page-shipments #content:has(#paySchedBox) .ig-items-card .col-menu-btn{opac
 #upsRoot .ups-tbl input[type=checkbox]{width:19px;height:19px;accent-color:#996b09;}
 #upsRoot .ups-tbl th.no{min-width:35px;}
 @media(max-width:600px){#upsRoot .ups-tbl{min-width:1120px;}#upsRoot .ups-tbl input[type=checkbox]{width:23px;height:23px;}}
-</style></head>
+</style><style id="tx-big-ab">
+/* 29ab: نافذة إضافة/تعديل تحصيل أو دفعة على الكمبيوتر بحجم حوالي ثلاثة أرباع الصفحة (الموبايل بدون تغيير) */
+@media(min-width:901px){
+  #modalBackdrop .modal.tx-wide:has(#tx_amountWrap):not(.p1-adj){width:75vw!important;max-width:75vw!important;height:75vh!important;max-height:75vh!important;display:flex!important;flex-direction:column}
+  #modalBackdrop .modal.tx-wide:has(#tx_amountWrap):not(.p1-adj) .mbody{flex:1 1 auto;overflow:auto;padding:18px 28px!important}
+  #modalBackdrop .modal.tx-wide:has(#tx_amountWrap):not(.p1-adj) .fld label{font-size:13px;margin-bottom:4px}
+  #modalBackdrop .modal.tx-wide:has(#tx_amountWrap):not(.p1-adj) .inp{font-size:14.5px;padding:10px 12px!important}
+  #modalBackdrop .modal.tx-wide:has(#tx_amountWrap):not(.p1-adj) .tx-form-grid,#modalBackdrop .modal.tx-wide:has(#tx_amountWrap):not(.p1-adj) .tx-head-grid{gap:12px 18px!important}
+  #modalBackdrop .modal.tx-wide:has(#tx_amountWrap):not(.p1-adj) textarea.inp{min-height:64px}
+}
+</style>
+</head>
 <body>
 
 <!-- Boot splash: بيظهر فورًا لحد ما نعرف نودى اللوجن ولا التطبيق — بيتخفى بالكود بعد فحص الجلسة -->
@@ -40893,7 +40904,24 @@ async function bkTrfPostCore(t,plan,j,years,periods){
   saveState(); return entryNo;
 }
 /* ترحيل «استلام» شيك/أوراق قبض — نفس منطق chqCollectDo (مرحلة receipt) بدون نوافذ */
+/* حماية التكرار: قبل إنشاء أي قيد شيك نتأكد من قاعدة البيانات إن مفيش قيد مرحّل حي لنفس المستند ونفس البيان ونفس المبلغ (بدل الاعتماد على نسخة الصف المحلية). */
+async function chqLiveDupCheck(plan){
+  try{
+    for(const x of (plan&&plan.entries)||[]){
+      const r=await sb.from("gl_entries").select("entry_no,entry_date,total_debit,description,status").eq("status","posted").is("deleted_at",null).like("description","%[مستند: "+plan.ref+"]%");
+      if(r.error) throw r.error;
+      const hit=(r.data||[]).find(g=>String(g.description||"").indexOf("قيد "+x.title)===0 && Math.abs((+g.total_debit||0)-x.td/100)<0.005);
+      if(hit) return {no:hit.entry_no,title:x.title,date:hit.entry_date};
+    }
+    return null;
+  }catch(err){ return {err:String((err&&err.message)||err)}; }
+}
+function chqLiveDupMsg(d){
+  if(d&&d.err) return "تعذّر التحقق من القيود الحالية في قاعدة البيانات ("+d.err+"). لم يُسجَّل أي شيء.";
+  return "يوجد بالفعل قيد مرحّل «"+d.title+"» رقم "+d.no+(d.date?" بتاريخ "+d.date:"")+" لنفس المستند ونفس المبلغ. لم يُنشأ قيد جديد لتفادي التكرار.\nحدّث الصفحة (أو امسح بيانات الموقع) وراجع حالة الشيك أولًا.";
+}
 async function bkChqReceiptCore(e,direction,plan,j,years,periods){
+  { const _dd=await chqLiveDupCheck(plan); if(_dd) throw new Error(chqLiveDupMsg(_dd)); }
   const title=direction==="in"?"تحصيل":"دفعة", who=direction==="in"?e.customer:e.supplier, maxByPrefix={}, drafts=[];
   const rollback=async(arr)=>{ for(const d of arr){ try{ await sb.from("gl_entry_lines").delete().eq("entry_id",d.id); await sb.from("gl_entries").delete().eq("id",d.id).eq("status","draft"); }catch(_){} } };
   try{
@@ -43000,6 +43028,7 @@ async function chqCollectDo(){
   if(plan.entries.some(x=>x.lines.some(l=>!l.acc))) return chqDialog("err","تعذّر الترحيل","يوجد حساب غير مربوط بأحد بنود القيد.");
   const jc=document.getElementById("chqJournal")?.value, j=X.journals.find(v=>String(v.journal_code)===String(jc)); if(!j) return toast("اختر اليومية","err");
   try{ localStorage.setItem(TX_POST_JOURNAL_KEY,String(j.journal_code)); }catch(_){}
+  { const _dd=await chqLiveDupCheck(plan); if(_dd) return chqDialog("warn","قيد موجود بالفعل",chqLiveDupMsg(_dd)); }
   const btn=document.querySelector("#modalBackdrop .mfoot .btn:not(.ghost)"); if(btn){btn.disabled=true;btn.textContent="جارٍ التنفيذ…";}
   const drafts=[], title=direction==="in"?"تحصيل":"دفعة", who=direction==="in"?e.customer:e.supplier, maxByPrefix={};
   try{
