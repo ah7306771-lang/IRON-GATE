@@ -29076,6 +29076,7 @@ function openTxForm(direction, existing){
           <option value="">اختر ${partyLabel}</option>
           ${partyList.map(n=>`<option value="${escapeAttr(n)}" ${draft[partyField]===n?'selected':''}>${escapeHtml(n)}</option>`).join("")}
         </select>
+        <div id="tx_partyBal" style="display:none;margin-top:6px;font-size:12.5px"></div>
       </div>
     <!-- (2) القيمة بعد العميل مباشرة -->
     <div class="fld" id="tx_amountWrap" style="margin:0;grid-column:span 2"><label>القيمة * <span style="color:var(--text-dim);font-weight:400">(الخطوة الثانية)</span></label>
@@ -29097,10 +29098,11 @@ function openTxForm(direction, existing){
         </select>
       </div>
       <div class="fld" id="tx_treasuryBankWrap" style="display:none"><label>البنك *</label>
-        <select class="inp" id="tx_bank">
+        <select class="inp" id="tx_bank" onchange="txShowBankBal()">
           <option value="">— اختر —</option>
           ${bankOptions}
         </select>
+        <div id="tx_bankBal" style="display:none;margin-top:6px;font-size:12.5px"></div>
       </div>
       ${isIn?`<div class="fld" id="tx_supplierTargetWrap" style="display:none;grid-column:span 2"><label>المورد المحوَّل إليه * <span style="color:var(--text-dim);font-weight:400">(سيُنشأ تلقائيًا دفعة لهذا المورد بنفس المبلغ)</span></label>
         <select class="inp" id="tx_supplierTarget">
@@ -29378,6 +29380,9 @@ function openTxForm(direction, existing){
       _mf2.appendChild(_pb);
     }
   }
+  try{ txShowPartyBal(); }catch(_){}
+  try{ txShowBankBal(); }catch(_){}
+  setTimeout(()=>{ try{ txSupInfoRender(); }catch(_){} },400);
   setTimeout(()=>{ txKindApply(); txToggleFields(); txSetDefaultStatus(); txRenderSettlementDetails(); txUpdateDetailsAccess(); if(adjScreen){ const _k=document.querySelector("#modalBackdrop .tx-kind"), _t=document.getElementById("tx_glTargetWrap"); if(_k) _k.style.display="none"; if(_t) _t.style.display="none"; } { const ps=document.getElementById("tx_party"); igSearchableSelect(ps); /* من غير focus تلقائي: قايمة العميل/المورد بتفتح بس لما المستخدم يضغط عليها */ } }, 50);
 }
 
@@ -29422,7 +29427,75 @@ function igSearchableSelect(sel,opts){
   syncText();
   return inp;
 }
+/* 29ap: أرصدة داخل نافذة التحصيل/الدفع.
+   العميل: «رصيد العميل» من ميزان مراجعة العملاء (رصيد أول المدة + مدين − دائن) — نفس overdueBalanceMap.
+   المورد: «رصيد المورد» من ميزان مراجعة الموردين (رصيد أول المدة + دائن − مدين = المستحق له).
+   البنك: نفس رصيد البنك في داشبورد الخزينة والبنوك (حركات الخزينة الفعلية + الأستاذ العام للحساب المربوط) */
+function txShowPartyBal(){
+  const el=document.getElementById("tx_partyBal"); if(!el) return;
+  const p=document.getElementById("tx_party"), n=p&&p.value, isIn=window.__txDir==="in";
+  if(!n){ el.style.display="none"; el.innerHTML=""; return; }
+  let v=null;
+  try{
+    if(isIn) v=overdueBalanceMap().get(n);
+    else { const net=new Map(); tbMovements("supplierTB").forEach(x=>{ if(x.party===n) net.set(n,(net.get(n)||0)+((+x.credit||0)-(+x.debit||0))); }); v=r2((+tbOpeningMap("supplierTB")[n]||0)+(net.get(n)||0)); }
+  }catch(e){ v=null; }
+  el.style.display="block";
+  const lab=isIn?"المتبقي على العميل":"المتبقي للمورد";
+  if(v==null||!isFinite(v)){ el.innerHTML='<span style="color:var(--text-dim)">تعذّر حساب '+lab+'</span>'; return; }
+  const a=Math.abs(v), t=a.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
+  const cur=(state.settings&&state.settings.currency)||"ج.م";
+  el.innerHTML='<span style="color:var(--text-dim)">'+lab+':</span> <b style="color:'+(v>0.005?'var(--danger)':'var(--ok)')+'">'+t+' '+escapeHtml(cur)+'</b>'+(v<-0.005?' <span style="color:var(--text-dim)">('+(isIn?'رصيد دائن للعميل':'رصيد مدين على المورد')+')</span>':'');
+}
+let _txBankBalSeq=0;
+async function txShowBankBal(){
+  const el=document.getElementById("tx_bankBal"); if(!el) return;
+  const sel=document.getElementById("tx_bank"), code=sel&&sel.value, seq=++_txBankBalSeq;
+  if(!code){ el.style.display="none"; el.innerHTML=""; return; }
+  el.style.display="block"; el.innerHTML='<span style="color:var(--text-dim)">جاري حساب رصيد البنك…</span>';
+  const fail=()=>{ if(seq===_txBankBalSeq) el.innerHTML='<span style="color:var(--text-dim)">تعذّر حساب رصيد البنك</span>'; };
+  try{
+    const it=treasuryStmtList("bank").find(x=>String(x.code)===String(code)); if(!it) return fail();
+    const refs=treasuryStmtPostedRefs(), linked=l=>refs.ids.has(String(l.entry_id))||refs.nos.has(String(l.no||"")), net=r=>r.incoming?r.amount:-r.amount;
+    let bal=treasuryStmtOperationalRows(it.code,"bank","","","","all").reduce((t,r)=>t+net(r),0), lk=true;
+    const gl=await treasuryStmtLoadGL(it.accountId,it.accountCode,"","");
+    if(gl.available){ const by=new Map(); gl.periodLines.forEach(l=>{ if(linked(l)) return; by.set(l.entry_id,(by.get(l.entry_id)||0)+l.net); }); by.forEach(v=>{ if(Math.abs(v)>=0.005) bal+=v; }); bal+=gl.opening; } else lk=false;
+    if(seq!==_txBankBalSeq) return;
+    const t=Math.abs(bal).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2}), cur=(state.settings&&state.settings.currency)||"ج.م";
+    el.innerHTML='<span style="color:var(--text-dim)">رصيد البنك:</span> <b style="color:'+(bal<-0.004?'var(--danger)':'var(--ok)')+'">'+(bal<-0.004?'-':'')+t+' '+escapeHtml(cur)+'</b>'+(lk?'':' <span style="color:var(--text-dim)">(غير مربوط بالأستاذ العام: حركات الخزينة فقط)</span>');
+  }catch(e){ fail(); }
+}
+/* 29ap: تفاصيل فواتير/مستحقات المورد داخل نافذة «إضافة تسوية مورد» (عرض فقط، من نفس بيانات تسكين الفواتير txInvoiceRowsForSupplier).
+   تسوية دائنة بين موردين: فواتير المورد المدين (اللي بيتخصم من مستحقاته). تسوية دائنة على حسابات: فواتير المورد المختار.
+   تسوية مدينة: جدول التسكين الموجود بيعرض فواتير المورد المدين، فمفيش تكرار. */
+function txSupInfoRender(){
+  if(!(window.__txAdjScreen&&window.__txDir==="out")) return;
+  const ab=document.getElementById("tx_allocBlock"); if(!ab) return;
+  let box=document.getElementById("tx_supInfo");
+  if(!box){ box=document.createElement("div"); box.id="tx_supInfo"; box.style.cssText="margin-top:14px"; ab.insertAdjacentElement("beforebegin",box); }
+  const val=id=>((document.getElementById(id)||{}).value||"").trim();
+  const kind=val("tx_adjustmentKind"), party=val("tx_party"), s2s=!!window.__p1S2S_on, from=val("p1S2SFromSel");
+  if(kind!=="credit"){ box.innerHTML=""; box.style.display="none"; return; }
+  const who=s2s?from:party;
+  const role=s2s?"المورد المدين (يُخصم من مستحقاته)":"المورد";
+  box.style.display="";
+  if(!who){ box.innerHTML='<div style="color:var(--text-dim);font-size:12.5px">'+(s2s?'اختر المورد المدين لعرض فواتيره ومستحقاته.':'اختر المورد لعرض فواتيره ومستحقاته.')+'</div>'; return; }
+  let rows=[]; try{ rows=txInvoiceRowsForSupplier(who, (typeof txEditingId!=="undefined"&&txEditingId)||null).filter(r=>r.remaining>0.004); }catch(e){ rows=null; }
+  const m=v=>(+v||0).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
+  const head='<div style="font-weight:800;font-size:13px;margin-bottom:6px">'+escapeHtml(role)+': '+escapeHtml(who)+'</div>';
+  if(rows===null){ box.innerHTML=head+'<div style="color:var(--text-dim);font-size:12.5px">تعذّر تحميل التفاصيل</div>'; return; }
+  if(!rows.length){ box.innerHTML=head+'<div style="color:var(--text-dim);font-size:12.5px">لا توجد فواتير أو مستحقات متبقية لهذا المورد.</div>'; return; }
+  const tot=rows.reduce((a,r)=>({t:a.t+(+r.total||0),p:a.p+(+r.paid||0),r:a.r+(+r.remaining||0)}),{t:0,p:0,r:0});
+  box.innerHTML=head+'<div class="tbl-wrap" style="max-height:34vh;overflow:auto"><table class="tbl" style="font-size:12.5px"><thead><tr><th>#</th><th>المستند / أمر البيع</th><th>النوع</th><th>التاريخ</th><th>الاستحقاق</th><th>الإجمالي</th><th>المسدد</th><th>المتبقي</th></tr></thead><tbody>'+
+    rows.map((r,i)=>'<tr><td>'+(i+1)+'</td><td>'+escapeHtml(String(r.orderNo))+'</td><td>'+escapeHtml(r.label||"")+'</td><td>'+escapeHtml(String(r.date||"").slice(0,10))+'</td><td>'+escapeHtml(String(r.due||"").slice(0,10))+'</td><td>'+m(r.total)+'</td><td>'+m(r.paid)+'</td><td><b>'+m(r.remaining)+'</b></td></tr>').join("")+
+    '</tbody><tfoot><tr style="font-weight:800"><td colspan="5">الإجمالي</td><td>'+m(tot.t)+'</td><td>'+m(tot.p)+'</td><td>'+m(tot.r)+'</td></tr></tfoot></table></div>';
+}
+document.addEventListener("change",function(e){
+  const id=e.target&&e.target.id;
+  if(id==="tx_party"||id==="tx_adjustmentKind"||id==="p1S2SFromSel"||id==="p1S2SSel") setTimeout(function(){ try{ txSupInfoRender(); }catch(_){} },0);
+},true);
 function txPartyChanged(){
+  try{ txShowPartyBal(); }catch(_){}
   if(window.__txKind==="gl"){ txGlSync(); txKindApply(); return; }
   const party=document.getElementById("tx_party"), amount=document.getElementById("tx_amount");
   txRenderSettlementDetails();
