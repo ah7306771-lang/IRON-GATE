@@ -1967,6 +1967,7 @@ button.ad-k[onclick]{cursor:pointer}button.ad-k[onclick]:hover{transform:transla
 #igTrackingPage .trk-so-link small{font-size:10px;opacity:.8}
 #igTrackingPage .trk-so-row>td{padding:0!important;background:var(--bg-3,#f8fafc)!important;border-bottom:1px solid var(--line,#e8d9b8)}
 #igTrackingPage .trk-so-box{margin:8px 10px 12px;border:1px solid var(--line,#e8d9b8);border-inline-start:4px solid var(--gold,#d4a017);border-radius:10px;background:var(--card,#fff);padding:12px 14px}
+#igTrackingPage .trk-so-acts{display:inline-flex;gap:6px;flex-wrap:wrap}
 #igTrackingPage .trk-so-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
 #igTrackingPage .trk-so-head b{font-size:14px;color:var(--gold-text,#7a5c0b)}
 #igTrackingPage .trk-so-x{border:1px solid var(--line,#e8d9b8);background:var(--card,#fff);color:var(--text-dim,#4a4a4a);border-radius:8px;padding:4px 10px;cursor:pointer;font:inherit;font-size:12px}
@@ -4197,6 +4198,7 @@ async function txLoadTreasuryFromDb(){
         if(lh===txHash(d)) out.push(e);
         else if(d.importVer && e.importVer!==d.importVer) out.push(d);   // إعادة رفع بنسخة جديدة من السكريبت
         else if(lastSync.get(e.id)===lh) out.push(d);                    // مفيش تعديل محلي: ناخد نسخة السيرفر
+        else if(!lastSync.has(e.id)) out.push(d);                         // مفيش سجل مزامنة لهذا السند على الجهاز: نسخة السيرفر هي الأصح (يمنع رفع نسخة قديمة فوق الجديدة)
         else out.push(e);                                                 // تعديل محلي لسه ما اترفعش
       }else{
         if(lastSync.has(e.id)) return;   // اتحذف من جهاز تاني
@@ -4232,6 +4234,27 @@ async function syncTreasury(){
   if(!txReady) return;
   const d=txChanges(); if(!d.up.length && !d.del.length) return;
   const today=new Date().toISOString().slice(0,10), now=new Date().toISOString();
+  // حماية التعارض: لو السيرفر اتغيّر من جهاز/مصدر تاني بعد آخر تحميل، ما نكتبش فوقه — ناخد نسخة السيرفر ونبلّغ
+  if(d.up.length){
+    const conflicts=[];
+    for(let i=0;i<d.up.length;i+=100){
+      const ids=d.up.slice(i,i+100).filter(e=>txSnap.has(e.id)).map(e=>e.id);
+      if(!ids.length) continue;
+      const cr=await sb.from("treasury_entries").select("id,data,deleted_at").in("id",ids);
+      if(cr.error) throw cr.error;
+      (cr.data||[]).forEach(x=>{ if(!x.deleted_at && x.data && txHash(x.data)!==txSnap.get(x.id)) conflicts.push(x.data); });
+    }
+    if(conflicts.length){
+      const cid=new Set(conflicts.map(c=>c.id));
+      const swap=arr=>(arr||[]).map(e=>{ const c=conflicts.find(z=>e&&z.id===e.id); return c?c:e; });
+      state.treasuryEntries=swap(state.treasuryEntries); state.treasuryTransfers=swap(state.treasuryTransfers);
+      conflicts.forEach(c=>{ if(!Array.isArray(c.allocations)) c.allocations=[]; txSnap.set(c.id,txHash(c)); });
+      txSaveSyncMap();
+      try{ toast("⚠ "+conflicts.length+" سند اتغيّر على السيرفر من مصدر تاني — اتحمّلت نسخة السيرفر ولم يُكتب فوقها","err"); }catch(_e){}
+      d.up=d.up.filter(e=>!cid.has(e.id));
+      if(!d.up.length && !d.del.length) return;
+    }
+  }
   for(let i=0;i<d.up.length;i+=100){
     const rows=d.up.slice(i,i+100).map(e=>({ id:e.id, direction:e.direction||"in", entry_date:/^\d{4}-\d{2}-\d{2}$/.test(String(e.date||""))?e.date:today, data:e, updated_at:now }));
     const r=await sb.from("treasury_entries").upsert(rows,{ onConflict:"id" }); if(r.error) throw r.error;
@@ -27821,6 +27844,8 @@ function viewAdjustments(direction){
     <div class="spacer"></div>
     <button class="btn ghost sm" onclick="adjustmentsExport('${direction}')">⬇ تصدير Excel</button>
     <button class="btn ghost sm" onclick="adjustmentsPrint('${direction}')">🖨 عرض / طباعة</button>
+    <button class="btn ghost sm" onclick="adjustmentsPrint('${direction}','share')">📤 مشاركة</button>
+    <button class="btn ghost sm" onclick="adjustmentsPrint('${direction}','download')">📄 PDF</button>
   </div>
   <div class="kpis compact" id="adjKpis"></div>
   <div id="adjView"></div>`;
@@ -28030,7 +28055,7 @@ function adjustmentsExport(direction){
   igSaveXlsx(html, (isIn?"تسويات_العملاء_":"تسويات_الموردين_")+new Date().toISOString().slice(0,10));
   toast("✓ تم تجهيز ملف Excel","ok");
 }
-function adjustmentsPrint(direction){
+function adjustmentsPrint(direction,mode){
   const rows = adjustmentsList(direction); if(!rows.length){ toast("لا توجد تسويات للطباعة","err"); return; }
   // Reuse export HTML
   const isIn = direction==="in";
@@ -28071,6 +28096,7 @@ function adjustmentsPrint(direction){
       <tfoot><tr><td colspan="4" style="text-align:right">💰 الإجمالي</td><td class="n">${fmt(debitTotal+creditTotal)}</td><td>مدين: ${fmt(debitTotal)} · دائن: ${fmt(creditTotal)}</td></tr></tfoot>
     </table>`
   });
+  if(mode==="share"||mode==="download"){ igVectorPdfDeliver(html,(isIn?"Customer_Adjustments_":"Supplier_Adjustments_")+new Date().toISOString().slice(0,10),isIn?"تسويات العملاء":"تسويات الموردين",mode); return; }
   openReportPreview(html, isIn?"تسويات العملاء":"تسويات الموردين");
 }
 
@@ -55131,6 +55157,29 @@ function igTrackExportCsv(){
   const blob=new Blob(["\ufeff"+[head.map(q).join(","),...body].join("\r\n")],{type:"text/csv;charset=utf-8"});
   const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download="تتبع-الشحنات-"+new Date().toISOString().slice(0,10)+".csv"; document.body.appendChild(a); a.click(); setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},500);
 }
+function igTrackOrderReport(id,mode){
+  const o=(state.saleOrders||[]).find(x=>String(x.id)===String(id)); if(!o) return toast("الأمر غير موجود","err");
+  const nf=v=>Number(v||0).toLocaleString("en-US",{minimumFractionDigits:0,maximumFractionDigits:3});
+  const rows=(o.items||[]).filter(it=>it&&(it.diameter||it.qty||it.spec||it.type));
+  const tot=new Map(); let body="";
+  rows.forEach((it,i)=>{
+    let q=0,u=""; try{ q=parseFloat(String(uomLineShown(it.diameter,it)==null?"":uomLineShown(it.diameter,it)).replace(",","."))||0; u=uomLineName(it.diameter,it)||""; }catch(e){ q=parseFloat(String(it.qty||"").replace(",","."))||0; }
+    tot.set(u,(tot.get(u)||0)+q);
+    body+=`<tr><td>${i+1}</td><td>${igTrackEsc(it.diameter||"—")}</td><td>${igTrackEsc(it.type||"—")}</td><td>${igTrackEsc(it.spec||"—")}</td><td>${igTrackEsc(u||"—")}</td><td class="n">${nf(q)}</td></tr>`;
+  });
+  const totTxt=[...tot.entries()].filter(([,v])=>v>0).map(([u,v])=>nf(v)+(u?" "+u:"")).join("، ")||"—";
+  let rep=""; try{ rep=soRepInfo(o).name||""; }catch(e){}
+  const t=igTrackData(o), v=t.vehicle||{};
+  const chips=[["العميل",o.customer],["التاريخ",String(o.date||"").split("-").reverse().join("/")],["عنوان التوصيل",o.address],["مسؤول التواصل",[o.contactName,o.contactPhone].filter(Boolean).join(" — ")],["المندوب",rep],["حالة الشحنة",igTrackStageText(o)],["السيارة",v.truck],["السائق",v.driver]]
+    .filter(x=>String(x[1]||"").trim()).map(x=>x[0]+": "+x[1]);
+  if(String(o.notes||"").trim()) chips.push("ملاحظات: "+o.notes);
+  let html=igProReportHtml({emoji:"🚚",title:"أمر بيع #"+o.orderNo,titleEn:"SALES ORDER",sub:rows.length+" صنف",filters:chips,kpis:[{lbl:"إجمالي الكمية",val:totTxt,sub:"",color:"#64748b"}],
+    tableHtml:`<table class="rprt-tbl"><thead><tr><th>م</th><th>الصنف</th><th>النوع</th><th>المواصفة</th><th>الوحدة</th><th>الكمية</th></tr></thead><tbody>${body||'<tr><td colspan="6">لا توجد أصناف</td></tr>'}</tbody><tfoot><tr><td colspan="5" style="text-align:right">إجمالي الكمية</td><td class="n">${igTrackEsc(totTxt)}</td></tr></tfoot></table>`});
+  html=html.replace("<body","<body data-pdf-portrait");
+  const base="Shipment_"+(String(o.orderNo||"").replace(/[^0-9A-Za-z_-]/g,"")||"Order");
+  if(mode==="share"||mode==="download"){ igVectorPdfDeliver(html,base,"أمر بيع "+o.orderNo,mode); return; }
+  openReportPreview(html,"أمر بيع #"+o.orderNo);
+}
 function igTrackingView(){
   const cfg=igTrackSettings();
   const selected=window.igTrackingSelectedOrderId;
@@ -55205,7 +55254,7 @@ function igTrackSoPanelRow(o){
   const dateTxt=String(o.date||"").split("-").reverse().join("/");
   const cell=(l,v)=>`<div><b>${l}</b><span>${igTrackEsc(v||"—")}</span></div>`;
   return `<tr class="trk-so-row"><td colspan="8"><div class="trk-so-box">
-    <div class="trk-so-head"><b>📋 أمر بيع #${igTrackEsc(o.orderNo)}</b><button type="button" class="trk-so-x" onclick="igTrackSoToggle('${igTrackEsc(o.id)}')">إغلاق ✕</button></div>
+    <div class="trk-so-head"><b>📋 أمر بيع #${igTrackEsc(o.orderNo)}</b><span class="trk-so-acts"><button type="button" class="trk-so-x" onclick="igTrackOrderReport('${igTrackEsc(o.id)}')">🖨 عرض / طباعة</button><button type="button" class="trk-so-x" onclick="igTrackOrderReport('${igTrackEsc(o.id)}','share')">📤 مشاركة</button><button type="button" class="trk-so-x" onclick="igTrackOrderReport('${igTrackEsc(o.id)}','download')">📄 PDF</button><button type="button" class="trk-so-x" onclick="igTrackSoToggle('${igTrackEsc(o.id)}')">إغلاق ✕</button></span></div>
     <div class="trk-so-info">${cell("العميل",o.customer)}${cell("التاريخ",dateTxt)}${cell("عنوان التوصيل",o.address)}${cell("مسؤول التواصل",[o.contactName,o.contactPhone].filter(Boolean).join(" — "))}${cell("المندوب",rep)}${cell("إجمالي الكمية",totTxt)}</div>
     <div style="overflow-x:auto"><table class="trk-so-tbl"><thead><tr><th>م</th><th>الصنف</th><th>النوع</th><th>المواصفة</th><th>الوحدة</th><th>الكمية</th></tr></thead><tbody>${body||'<tr><td colspan="6">لا توجد أصناف</td></tr>'}</tbody><tfoot><tr><td colspan="5">إجمالي الكمية</td><td>${igTrackEsc(totTxt)}</td></tr></tfoot></table></div>
     ${String(o.notes||"").trim()?`<div class="trk-so-note"><b>ملاحظات:</b> ${igTrackEsc(o.notes)}</div>`:""}
@@ -55572,6 +55621,7 @@ function igTrackDetailHtml(order){
 
     <div class="trkd-topbar">
       <button class="trkd-back" onclick="igTrackBack()">← رجوع للقائمة</button>
+      <button class="trkd-back" onclick="igTrackOrderReport('${igTrackEsc(order.id)}')">🖨 عرض / طباعة</button><button class="trkd-back" onclick="igTrackOrderReport('${igTrackEsc(order.id)}','share')">📤 مشاركة</button><button class="trkd-back" onclick="igTrackOrderReport('${igTrackEsc(order.id)}','download')">📄 PDF</button>
       <div class="trkd-tabs" role="tablist">
       <button type="button" class="trkd-tab active" data-tab="timeline" onclick="igTrackSwitchTab(this,'timeline')">🚦 المراحل والتحديث</button>
       <button type="button" class="trkd-tab" data-tab="vehicle" onclick="igTrackSwitchTab(this,'vehicle')">🚛 النقل والتسليم والأصناف</button>
