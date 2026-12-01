@@ -7031,6 +7031,41 @@ function adBuild(gid){
     </div></div>`;
     return {k,c,t};
   }
+  if(gid==="gl"){
+    let blocked=false; try{ blocked=glScopeActive(); }catch(e){}
+    if(blocked) return {k:""};
+    const box=m=>({k:`<div class="ad-card" style="grid-column:1/-1;text-align:center;padding:18px;color:var(--muted)">${m}</div>`});
+    const fresh=!!(glState.loadedAt&&glState.entries&&glState.loadedKey===glCacheKey()&&(Date.now()-glState.loadedAt)<120000);
+    if(!fresh){
+      if(!glState.loading&&!(glState.adTry&&Date.now()-glState.adTry<60000)){ glState.adTry=Date.now(); setTimeout(()=>{ try{ glLoad(true,true); }catch(e){} },0); }
+      if(!glState.loadedAt) return box(glState.error?"تعذر تحميل بيانات الحسابات العامة — افتح «لوحة التحليلات المالية» وأعد المحاولة":"جاري تحميل بيانات الحسابات العامة…");
+    }
+    const keepDash=glState.dash, t0=glDate(), y0=+t0.slice(0,4), m0=+t0.slice(5,7), st=new Date(y0,m0-6,1);
+    glState.dash={from:st.getFullYear()+"-"+String(st.getMonth()+1).padStart(2,"0")+"-01",to:t0};
+    let D; try{ D=glDashBuild(); }catch(e){ console.warn(e); D=null; } finally{ glState.dash=keepDash; }
+    if(!D) return box("تعذر حساب مؤشرات الحسابات العامة");
+    const n=D.months.length, L=n-1, rv=D.rev[L]||0, ex=D.exp[L]||0, nt=rv-ex;
+    const pc=(a,b)=>Math.abs(b)<0.005?null:(a-b)/Math.abs(b);
+    const sub=(a,arr)=>{ const p=n>1?pc(a,arr[L-1]):null; return p==null?"الشهر الحالي":"عن الشهر السابق: "+(p>=0?"▲ ":"▼ ")+glExpPctTxt(Math.abs(p)); };
+    const netArr=D.rev.map((v,i)=>v-D.exp[i]);
+    const k=adK("⇧","إيرادات الشهر",val(rv),sub(rv,D.rev),"g","glNavTab('dashboard')")
+      +adK("⇩","مصروفات الشهر",val(ex),sub(ex,D.exp),"r","glNavTab('dashboard')")
+      +adK("★",nt>=0?"صافي ربح الشهر":"صافي خسارة الشهر",val(nt),sub(nt,netArr),nt>=0?"g":"r","glNavTab('dashboard')")
+      +adK("▤","مسودات قيود بانتظار الترحيل",D.draft,D.posted+" قيد مُرحّل",D.draft?"r":"n","glNavTab('entries')");
+    const kExtra=adK("▦","إجمالي الأصول",val(D.bs.asset),"حتى اليوم — قيود مُرحّلة","b","glNavTab('rpt_balance')")
+      +adK("▥","إجمالي الالتزامات",val(D.bs.liability),"حتى اليوم","n","glNavTab('rpt_balance')")
+      +adK("◧","حقوق الملكية",val(D.bs.equity),"حتى اليوم","n","glNavTab('rpt_balance')")
+      +adK("◩","نتيجة النشاط غير المقفلة",val(D.cum),D.cum>=0?"أرباح متراكمة":"خسائر متراكمة",D.cum>=0?"g":"r","glNavTab('rpt_income')");
+    const M=D.months.map(m=>({lbl:String(m.label).split("-")[0]}));
+    const c=adChart("الإيرادات والمصروفات — آخر 6 شهور (قيود مُرحّلة)",M,D.rev.map(v=>Math.max(0,v)),D.exp.map(v=>Math.max(0,v)),"إيرادات","مصروفات");
+    const last=(glState.entries||[]).slice().sort((a,b)=>String(b.entry_date||"").localeCompare(String(a.entry_date||""))||String(b.entry_no||"").localeCompare(String(a.entry_no||""),"en",{numeric:true})).slice(0,8);
+    const tt=adTable("آخر القيود",["التاريخ","رقم القيد","البيان","الحالة","القيمة"],last.map(e=>{
+      const raw=String(e.description||"").replace(/\s*—\s*\[مستند:[^\]]*\]\s*$/,"").trim(), ds=raw.length>38?raw.slice(0,38)+"…":raw;
+      const tot=Number(e.total_debit)||(glState.lines||[]).filter(x=>x.entry_id===e.id).reduce((a,x)=>a+Number(x.debit||0),0);
+      return [glEsc(String(e.entry_date||"").slice(0,10)),glEsc(e.entry_no||String(e.id).slice(0,8)),glEsc(ds),e.status==="posted"?adBadge("مُرحّل","g"):adBadge(e.status==="draft"?"مسودة":glEsc(e.status||"—"),"y"),adN(tot)];
+    }),"glNavTab('posted')");
+    return {k,kExtra,c,t:tt};
+  }
   if(gid==="master") return {k:adK("♙","العملاء",adA("customers").length,"عميل","b","currentTab='customers';go('master')")+adK("♧","الموردون",adA("suppliers").length,"مورد","g","currentTab='suppliers';go('master')")+adK("🗄","الخزائن",adA("safes").length,"خزينة","n","currentTab='safes';go('master')")+adK("🔐","المستخدمون",adA("users").length,"حساب","n","go('users')")};
   return {k:""};
 }
@@ -8423,8 +8458,8 @@ function glSetTab(t){glState.tab=t;glState.home=false;const c=document.getElemen
 function glGoHome(){glState.home=true;const c=document.getElementById("content");if(c&&currentPage==="gl")c.innerHTML=viewGL();}
 // تحميل GL بالسنة المالية المختارة فقط (أداء أفضل بكتير على البيانات الكبيرة)
 let glActiveYearId = null; // null = كل السنوات (fallback)
-async function glLoad(force){
-  if(currentPage!=="gl") return;
+async function glLoad(force,silent){
+  if(currentPage!=="gl"&&!silent) return;
   /* كاش قصير: إعادة فتح شاشة الحسابات خلال 30 ثانية لا تعيد تحميل كل القيود والأسطر — التحديث اليدوي وما بعد أي تعديل يفرض إعادة التحميل */
   const ck=glCacheKey();
   if(!force && glState.loadedAt && (Date.now()-glState.loadedAt)<30000 && glState.entries && glState.loadedKey===ck){ glRender(); return; }
@@ -8470,8 +8505,8 @@ async function glLoad(force){
     const sr=await sb.from("gl_posting_sources").select("*");
     glState.sources=sr.error?[]:(sr.data||[]);
     await glIndicatorsSync(true);
-    glState.loading=false; glState.loadedAt=Date.now(); glState.loadedYear=glActiveYearId; glState.loadedKey=glCacheKey(); glState.staleError=""; glRender();
-  }catch(e){ glState.loading=false; const _m=(e&&e.message)||String(e); if(glState.entries&&glState.entries.length){ glState.error=""; glState.staleError=_m; } else { glState.staleError=""; glState.error=_m; } glRender(); }
+    glState.loading=false; glState.loadedAt=Date.now(); glState.loadedYear=glActiveYearId; glState.loadedKey=glCacheKey(); glState.staleError=""; glRender(); if(silent&&currentPage==="apps"&&currentUser){ try{ go("apps"); }catch(_e){} }
+  }catch(e){ glState.loading=false; const _m=(e&&e.message)||String(e); if(glState.entries&&glState.entries.length){ glState.error=""; glState.staleError=_m; } else { glState.staleError=""; glState.error=_m; } glRender(); if(silent&&currentPage==="apps"&&currentUser){ try{ go("apps"); }catch(_e){} } }
 }
 // تبديل السنة المالية النشطة في GL
 async function glSwitchYear(yearId){
@@ -11216,7 +11251,7 @@ async function glImportSave(){
         const r0=await sb.from('gl_entries').insert({
           entry_no:entryNo, journal_id:S.journalId, fiscal_year_id:y.id, period_id:per.id,
           entry_date:e.date, document_date:e.date,
-          description:"قيد مستورد من Excel — "+(e.entryNo||"")+(S.fileName?(" — "+S.fileName):""),
+          description:"قيد مستورد من "+(/\.pdf$/i.test(String(S.fileName||""))?"PDF":"Excel")+" — "+(e.entryNo||"")+(S.fileName?(" — "+S.fileName):""),
           status:'draft', currency_code:'EGP', exchange_rate:1,
           total_debit:e.td, total_credit:e.tc
         }).select("*").single();
@@ -13742,14 +13777,44 @@ function glEntryCenterOptions(){return `<option value="">بدون مركز تك�
 function glEntryAddRow(pref={}){
  const body=document.getElementById('glEntryLinesBody');if(!body)return;const n=++glEntryDraftRows,centers=glEntryCenterOptions(),a=glState.accounts.find(x=>x.id===pref.account_id)||{};
  const tr=document.createElement('tr');tr.dataset.line=n;tr.className='gl-e-main';
- tr.innerHTML=`<td class="num">${n}</td><td><input type="hidden" class="gl-e-account" value="${glEsc(pref.account_id||'')}"><div class="gl-e-account-box"><div class="gl-e-code-line"><input class="input gl-e-code" readonly placeholder="رقم الحساب" value="${glEsc(a.account_code||'')}"><div class="gl-e-picker"><button type="button" class="gl-e-search-icon" title="بحث عن حساب" aria-label="بحث عن حساب" onclick="glEntryToggleAccountPicker(this)">⌕</button><input class="input gl-e-search" hidden placeholder="ابحث بالكود أو الاسم..." oninput="glEntryAccountPicker(this)" autocomplete="off"><div class="gl-e-results"></div></div></div><input class="input gl-e-name" readonly placeholder="اسم الحساب" value="${glEsc(a.account_name||'')}"></div></td><td><input class="input gl-e-debit" type="number" min="0" step="0.01" value="${pref.debit||''}" oninput="glEntryDebitChanged(this)"></td><td><input class="input gl-e-credit" type="number" min="0" step="0.01" value="${pref.credit||''}" oninput="glEntryCreditChanged(this)"></td><td><select class="input gl-e-center">${centers}</select></td><td><input class="input gl-e-desc" placeholder="بيان السطر" value="${glEsc(pref.description||'')}"></td><td><button type="button" class="btn danger sm" title="حذف السطر" onclick="glEntryRemoveRow(this)">×</button></td>`;
- body.appendChild(tr);if(pref.cost_center_id)tr.querySelector('.gl-e-center').value=pref.cost_center_id;glRecalcEntryTotals();
+ tr.innerHTML=`<td class="num">${n}</td><td><input type="hidden" class="gl-e-account" value="${glEsc(pref.account_id||'')}"><div class="gl-e-account-box"><div class="gl-e-code-line"><input class="input gl-e-code" readonly placeholder="رقم الحساب" value="${glEsc(a.account_code||'')}"><div class="gl-e-picker"><button type="button" class="gl-e-search-icon" title="بحث عن حساب" aria-label="بحث عن حساب" onclick="glEntryToggleAccountPicker(this)">⌕</button><input class="input gl-e-search" hidden placeholder="ابحث بالكود أو الاسم..." oninput="glEntryAccountPicker(this)" autocomplete="off"><div class="gl-e-results"></div></div></div><input class="input gl-e-name" readonly placeholder="اسم الحساب" value="${glEsc(a.account_name||'')}"></div></td><td><input class="input gl-e-debit gl-e-amt" type="text" inputmode="decimal" autocomplete="off" dir="ltr" value="${pref.debit&&glAmt(pref.debit)>0?glFmtAmt(glAmt(pref.debit)):''}" oninput="glEntryDebitChanged(this)" onfocus="glAmtFocus(this)" onblur="glAmtBlur(this)"></td><td><input class="input gl-e-credit gl-e-amt" type="text" inputmode="decimal" autocomplete="off" dir="ltr" value="${pref.credit&&glAmt(pref.credit)>0?glFmtAmt(glAmt(pref.credit)):''}" oninput="glEntryCreditChanged(this)" onfocus="glAmtFocus(this)" onblur="glAmtBlur(this)"></td><td><select class="input gl-e-center">${centers}</select></td><td><input class="input gl-e-desc" placeholder="بيان السطر" value="${glEsc(pref.description||'')}"></td><td style="white-space:nowrap"><button type="button" class="btn sm" title="نسخ السطر تحته بنفس البيانات" onclick="glEntryCopyRow(this)" style="margin-inline-end:4px">⧉ نسخ</button><button type="button" class="btn danger sm gl-e-trash" title="حذف السطر" aria-label="حذف السطر" onclick="glEntryRemoveRow(this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg></button></td>`;
+ if(pref._after&&pref._after.parentNode===body)body.insertBefore(tr,pref._after.nextSibling);else body.appendChild(tr);
+ if(pref.cost_center_id)tr.querySelector('.gl-e-center').value=pref.cost_center_id;glRenumberEntryRows();glRecalcEntryTotals();return tr;
 }
-function glEntryDebitChanged(el){const row=el.closest('tr');if(Number(el.value)>0)row.querySelector('.gl-e-credit').value='';glRecalcEntryTotals();}
-function glEntryCreditChanged(el){const row=el.closest('tr');if(Number(el.value)>0)row.querySelector('.gl-e-debit').value='';glRecalcEntryTotals();}
+function glEntryCopyRow(btn){
+ const row=btn.closest('tr');if(!row)return;
+ const v=c=>{const e=row.querySelector(c);return e?e.value:'';};
+ const tr=glEntryAddRow({account_id:v('.gl-e-account'),debit:v('.gl-e-debit'),credit:v('.gl-e-credit'),description:v('.gl-e-desc'),cost_center_id:v('.gl-e-center'),_after:row});
+ if(tr){const d=tr.querySelector('.gl-e-debit'),c=tr.querySelector('.gl-e-credit');(glAmt(d.value)>0?d:c).focus();}
+}
+const glAmt=v=>{const n=Number(String(v==null?'':v).replace(/[,\s\u066C]/g,''));return isFinite(n)?n:0;};
+const glFmtAmt=n=>Number(n||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+function glAmtFocus(el){const n=glAmt(el.value);el.value=n>0?String(Math.round(n*100)/100):'';try{el.select();}catch(e){}}
+function glAmtBlur(el){const n=glAmt(el.value);el.value=n>0?glFmtAmt(n):'';glRecalcEntryTotals();}
+function glAmtClean(el){const v=String(el.value).replace(/[^0-9.]/g,'');const p=v.split('.');const c=p.length>1?p[0]+'.'+p.slice(1).join(''):v;if(c!==el.value)el.value=c;}
+function glEntryDebitChanged(el){const row=el.closest('tr');if(!el.disabled&&document.activeElement===el)glAmtClean(el);if(glAmt(el.value)>0)row.querySelector('.gl-e-credit').value='';glRecalcEntryTotals();}
+function glEntryCreditChanged(el){const row=el.closest('tr');if(!el.disabled&&document.activeElement===el)glAmtClean(el);if(glAmt(el.value)>0)row.querySelector('.gl-e-debit').value='';glRecalcEntryTotals();}
+function glEntryKey(ev){
+ if(ev.key!=='Enter'||ev.isComposing)return;const t=ev.target;if(!t||!t.closest)return;
+ const row=t.closest('#glEntryLinesBody tr.gl-e-main');if(!row)return;
+ if(t.tagName==='BUTTON'&&!t.classList.contains('gl-e-x'))return;
+ const q=c=>row.querySelector(c),foc=e=>{if(e){e.focus();try{e.select&&e.select();}catch(x){}}};
+ if(t.classList.contains('gl-e-search')){ev.preventDefault();const f=row.querySelector('.gl-e-result');if(f){f.click();foc(q('.gl-e-debit'));}return;}
+ let nx=null;
+ if(t.classList.contains('gl-e-debit')) nx=glAmt(t.value)>0?q('.gl-e-center'):q('.gl-e-credit');
+ else if(t.classList.contains('gl-e-credit')) nx=q('.gl-e-center');
+ else if(t.classList.contains('gl-e-center')) nx=q('.gl-e-desc');
+ else if(t.classList.contains('gl-e-desc')){
+   let nr=row.nextElementSibling;while(nr&&!nr.classList.contains('gl-e-main'))nr=nr.nextElementSibling;
+   if(!nr){nr=glEntryAddRow();}
+   ev.preventDefault();const b=nr&&nr.querySelector('.gl-e-search-icon');if(b){b.focus();}return;
+ }
+ if(nx){ev.preventDefault();foc(nx);}
+}
+if(!window._glEntryKeyBound){window._glEntryKeyBound=true;document.addEventListener('keydown',glEntryKey,true);}
 function glEntryRemoveRow(btn){btn.closest('tr')?.remove();glRenumberEntryRows();glRecalcEntryTotals();}
 function glRenumberEntryRows(){document.querySelectorAll('#glEntryLinesBody tr.gl-e-main').forEach((tr,i)=>tr.querySelector('td').textContent=i+1);}
-function glRecalcEntryTotals(){let d=0,c=0;document.querySelectorAll('#glEntryLinesBody tr.gl-e-main').forEach(tr=>{d+=Number(tr.querySelector('.gl-e-debit').value||0);c+=Number(tr.querySelector('.gl-e-credit').value||0)});const de=document.getElementById('glEntryTotalDebit'),ce=document.getElementById('glEntryTotalCredit'),diff=document.getElementById('glEntryDifference');if(de)de.textContent=glNum(d);if(ce)ce.textContent=glNum(c);if(diff){const x=Math.round((d-c)*100)/100;diff.textContent=glNum(Math.abs(x));diff.style.color=Math.abs(x)<0.01?'#15803d':'#b91c1c';}const st=document.getElementById('glEntryBalanceState');if(st){const ok=Math.abs(d-c)<0.01&&d>0;st.textContent=ok?'القيد متوازن':'القيد غير متوازن';st.style.color=ok?'#15803d':'#b91c1c';}}
+function glRecalcEntryTotals(){let d=0,c=0;document.querySelectorAll('#glEntryLinesBody tr.gl-e-main').forEach(tr=>{d+=glAmt(tr.querySelector('.gl-e-debit').value);c+=glAmt(tr.querySelector('.gl-e-credit').value)});const de=document.getElementById('glEntryTotalDebit'),ce=document.getElementById('glEntryTotalCredit'),diff=document.getElementById('glEntryDifference');if(de)de.textContent=glNum(d);if(ce)ce.textContent=glNum(c);if(diff){const x=Math.round((d-c)*100)/100;diff.textContent=glNum(Math.abs(x));diff.style.color=Math.abs(x)<0.01?'#15803d':'#b91c1c';}const st=document.getElementById('glEntryBalanceState');if(st){const ok=Math.abs(d-c)<0.01&&d>0;st.textContent=ok?'القيد متوازن':'القيد غير متوازن';st.style.color=ok?'#15803d':'#b91c1c';}}
 let glEntryFormMode="new"; // "new" | "edit" | "view"
 let glEntryEditingId=null;
 function glOpenEntryForm(opts){
@@ -13791,11 +13856,11 @@ function glOpenEntryForm(opts){
  .gl-entry-grid{display:grid;grid-template-columns:repeat(4,minmax(150px,1fr));gap:12px;background:#fff;border:1px solid #e8d7ad;border-top:3px solid #d4a017;border-radius:12px;padding:16px;margin-bottom:12px;box-shadow:0 2px 6px rgba(212,160,23,.08)}
  .gl-entry-field label{display:block;font-weight:800;font-size:12px;color:#92400e;margin-bottom:6px}.gl-entry-field input,.gl-entry-field select,.gl-entry-field textarea{width:100%;min-height:38px;border:1px solid #e5d7b1;border-radius:7px;padding:7px 9px;background:#fff;color:#1a1a1a;font-weight:600}
  .gl-entry-field input:focus,.gl-entry-field select:focus,.gl-entry-field textarea:focus{outline:none;border-color:#d4a017;box-shadow:0 0 0 3px rgba(212,160,23,.15)}
- .gl-entry-table-wrap{overflow:auto;background:#fff;border:1px solid #e8d7ad;border-top:3px solid #d4a017;border-radius:12px;padding:10px}.gl-entry-table{width:100%;border-collapse:separate;border-spacing:0;min-width:950px}.gl-entry-table td{height:48px}.gl-entry-actions-top{position:sticky;top:-10px;z-index:5;border-bottom:1px solid #e8d7ad!important}.gl-entry-table th{background:linear-gradient(180deg,#1a1a1a,#262626);color:#fef3c7;padding:11px 8px;font-size:12px;white-space:nowrap;font-weight:800}.gl-entry-table td{padding:6px;border-bottom:1px solid #f1ead6}.gl-entry-table .input{border:1px solid #e5d7b1;border-radius:6px;padding:7px;background:#fff;color:#1a1a1a}.gl-entry-table .input:focus{outline:none;border-color:#d4a017;box-shadow:0 0 0 2px rgba(212,160,23,.12)}
+ .gl-entry-table-wrap{overflow:auto;background:#fff;border:1px solid #e8d7ad;border-top:3px solid #d4a017;border-radius:12px;padding:10px}.gl-entry-table{width:100%;border-collapse:separate;border-spacing:0;min-width:1040px}.gl-entry-table td,.gl-entry-table th{white-space:nowrap;vertical-align:middle}.gl-entry-table .gl-e-desc{min-width:150px}.gl-entry-table .gl-e-center{min-width:130px}.gl-e-trash{padding:6px 9px!important;line-height:0}.gl-e-trash svg{width:16px;height:16px;display:block}.gl-entry-table td{height:48px}.gl-entry-actions-top{position:sticky;top:-10px;z-index:5;border-bottom:1px solid #e8d7ad!important}.gl-entry-table th{background:linear-gradient(180deg,#1a1a1a,#262626);color:#fef3c7;padding:11px 8px;font-size:12px;white-space:nowrap;font-weight:800}.gl-entry-table td{padding:6px;border-bottom:1px solid #f1ead6}.gl-entry-table .input{border:1px solid #e5d7b1;border-radius:6px;padding:7px;background:#fff;color:#1a1a1a}.gl-entry-table .input:focus{outline:none;border-color:#d4a017;box-shadow:0 0 0 2px rgba(212,160,23,.12)}
  .gl-entry-totals{display:flex;gap:12px;flex-wrap:wrap;justify-content:flex-end;margin-top:12px}.gl-entry-total{background:linear-gradient(135deg,#fffbea,#fef3c7);border:1px solid #e8d7ad;border-radius:9px;padding:10px 16px;min-width:170px}.gl-entry-total b{display:block;color:#92400e;font-size:11px;font-weight:800}.gl-entry-total strong{font-size:17px;color:#1a1a1a;direction:ltr;display:block;margin-top:4px;font-weight:900}
- .gl-e-account-box{display:grid;grid-template-columns:minmax(115px,.85fr) minmax(150px,1.15fr);gap:5px;position:relative}.gl-e-code-line{display:flex;align-items:center;gap:4px;min-width:0}.gl-e-picker{position:static;flex:0 0 30px}.gl-e-search-icon{width:29px;height:30px;border:1px solid #e5d7b1;border-radius:7px;background:linear-gradient(180deg,#fffbea,#fef3c7);color:#92400e;font-size:19px;line-height:1;cursor:pointer;font-weight:800}.gl-e-search-icon:hover{background:linear-gradient(180deg,#fef3c7,#fde68a);border-color:#d4a017}
+ .gl-e-account-box{display:flex;flex-wrap:nowrap;align-items:center;gap:5px;position:relative;min-width:340px}.gl-e-code-line{display:flex;align-items:center;gap:4px;min-width:0;flex:0 0 150px;flex-wrap:nowrap}.gl-e-picker{position:static;flex:0 0 30px}.gl-e-search-icon{width:29px;height:30px;border:1px solid #e5d7b1;border-radius:7px;background:linear-gradient(180deg,#fffbea,#fef3c7);color:#92400e;font-size:19px;line-height:1;cursor:pointer;font-weight:800}.gl-e-search-icon:hover{background:linear-gradient(180deg,#fef3c7,#fde68a);border-color:#d4a017}
  .gl-e-search{position:absolute;top:38px;right:0;width:min(440px,82vw);min-height:38px;z-index:10021;background:#fff;box-shadow:0 8px 24px rgba(212,160,23,.25);border:2px solid #d4a017!important;border-radius:8px}
- .gl-e-search[hidden]{display:none}.gl-e-code,.gl-e-name{width:100%;min-width:0}
+ .gl-e-search[hidden]{display:none}.gl-e-code{width:100%;min-width:0}.gl-e-name{flex:1 1 auto;min-width:170px;width:auto}
  .gl-e-results{display:none;position:absolute;z-index:10020;top:78px;right:0;width:min(560px,88vw);max-height:300px;overflow:auto;background:#fff;border:2px solid #d4a017;border-radius:8px;box-shadow:0 10px 28px rgba(212,160,23,.3)}
  .gl-e-result{display:flex;width:100%;gap:14px;justify-content:flex-start;align-items:center;padding:9px 12px;border:0;border-bottom:1px solid #f1ead6;background:#fff;color:#1a1a1a;text-align:right;cursor:pointer;font-weight:600}
  .gl-e-result:hover{background:linear-gradient(90deg,#fffbea,#fef3c7)}.gl-e-result b{min-width:125px;text-align:left;color:#92400e;font-weight:900}
@@ -13804,7 +13869,7 @@ function glOpenEntryForm(opts){
  .gl-entry-summary{display:grid;grid-template-columns:minmax(250px,1fr) minmax(320px,1.4fr);gap:12px;align-items:stretch;margin-top:12px}
  .gl-entry-line-desc{display:flex;flex-direction:column}.gl-entry-line-desc textarea{flex:1;min-height:100px}
  .gl-entry-actions{position:sticky;bottom:-14px;background:#faf7ef;padding:12px 0 4px;z-index:2}
- @media(max-width:850px){.gl-entry-summary{grid-template-columns:1fr}}@media(max-width:520px){.gl-entry-grid{grid-template-columns:1fr}.gl-entry-total{min-width:calc(50% - 12px);flex:1}.gl-e-account-box{grid-template-columns:1fr 1fr}}
+ @media(max-width:850px){.gl-entry-summary{grid-template-columns:1fr}}@media(max-width:520px){.gl-entry-grid{grid-template-columns:1fr}.gl-entry-total{min-width:calc(50% - 12px);flex:1}.gl-e-account-box{flex-wrap:nowrap}}
  @media(max-width:850px){.gl-entry-grid{grid-template-columns:repeat(2,minmax(130px,1fr))}}@media(max-width:520px){.gl-entry-grid{grid-template-columns:1fr}.gl-entry-actions-top .btn{flex:1;min-width:95px}}
  </style>
  <div class="gl-entry-actions gl-entry-actions-top" style="display:flex;justify-content:flex-start;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 12px;padding:8px 0;background:transparent">
@@ -13854,7 +13919,7 @@ function glOpenEntryForm(opts){
 }
 function glPrintEntryForm(){
  const val=id=>String(document.getElementById(id)?.value||'').trim(),date=val('glEntryDate'),journal=document.getElementById('glEntryJournal'),journalText=journal?.selectedOptions?.[0]?.text||'',desc=val('glEntryDescription'),docNo=val('glEntryDocNo'),notes=val('glEntryNotes');
- const rows=[...document.querySelectorAll('#glEntryLinesBody tr.gl-e-main')].map(tr=>{const id=tr.querySelector('.gl-e-account')?.value,acc=glState.accounts.find(a=>a.id===id),debit=Number(tr.querySelector('.gl-e-debit')?.value||0),credit=Number(tr.querySelector('.gl-e-credit')?.value||0),center=tr.querySelector('.gl-e-center')?.selectedOptions?.[0]?.text||'';return {acc,debit,credit,center,description:tr.querySelector('.gl-e-desc')?.value?.trim()||''};}).filter(x=>x.acc&&(x.debit>0||x.credit>0||x.description));
+ const rows=[...document.querySelectorAll('#glEntryLinesBody tr.gl-e-main')].map(tr=>{const id=tr.querySelector('.gl-e-account')?.value,acc=glState.accounts.find(a=>a.id===id),debit=glAmt(tr.querySelector('.gl-e-debit')?.value),credit=glAmt(tr.querySelector('.gl-e-credit')?.value),center=tr.querySelector('.gl-e-center')?.selectedOptions?.[0]?.text||'';return {acc,debit,credit,center,description:tr.querySelector('.gl-e-desc')?.value?.trim()||''};}).filter(x=>x.acc&&(x.debit>0||x.credit>0||x.description));
  if(!rows.length)return toast('لا توجد سطور بيانات لطباعتها','err');
  const totalD=rows.reduce((s,x)=>s+x.debit,0),totalC=rows.reduce((s,x)=>s+x.credit,0),fmt=n=>Number(n||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}),esc=s=>String(s??'').replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#39;'}[c]));
  const lines=rows.map((x,i)=>`<tr><td class="center">${i+1}</td><td class="code" dir="ltr">${esc(x.acc.account_code)}</td><td>${esc(x.acc.account_name)}</td><td>${esc(x.description)}</td><td>${esc(x.center)}</td><td class="money">${x.debit?fmt(x.debit):'—'}</td><td class="money">${x.credit?fmt(x.credit):'—'}</td></tr>`).join('');
@@ -13871,7 +13936,7 @@ async function glSaveEntryForm(){
  let freshYears,freshPeriods;try{const [yrRes,perRes]=await Promise.all([sb.from('gl_fiscal_years').select('*').eq('status','open').lte('start_date',date).gte('end_date',date),sb.from('gl_periods').select('*').eq('status','open').lte('start_date',date).gte('end_date',date)]);if(yrRes.error)throw yrRes.error;if(perRes.error)throw perRes.error;freshYears=yrRes.data||[];freshPeriods=perRes.data||[];}catch(err){return toast('تعذر التحقق من السنة والفترة: '+(err.message||err),'err');}
  const y=freshYears[0];if(!y)return toast('لا توجد سنة مالية مفتوحة تغطي تاريخ '+date,'err');const period=freshPeriods.find(x=>x.fiscal_year_id===y.id);if(!period)return toast('لا توجد فترة مفتوحة تغطي التاريخ داخل السنة المالية '+y.year_code,'err');
  const trs=[...document.querySelectorAll('#glEntryLinesBody tr.gl-e-main')],lines=[];let totalD=0,totalC=0;
- for(let i=0;i<trs.length;i++){const tr=trs[i],accountId=tr.querySelector('.gl-e-account').value,debit=Number(tr.querySelector('.gl-e-debit').value||0),credit=Number(tr.querySelector('.gl-e-credit').value||0);if(!accountId&&!debit&&!credit)continue;if(!accountId)return toast('اختر الحساب في السطر '+(i+1),'err');if(debit<0||credit<0||((debit>0)===(credit>0)))return toast('كل سطر يجب أن يحتوي مبلغًا في المدين أو الدائن فقط — السطر '+(i+1),'err');if(!glState.accounts.some(a=>a.id===accountId&&glIsPostingLeafAccount(a)))return toast('الحساب المختار ليس حسابًا نهائيًا نشطًا وقابلًا للترحيل','err');totalD+=Math.round(debit*100);totalC+=Math.round(credit*100);const lineDesc=tr.querySelector('.gl-e-desc')?.value.trim()||null;const ccId=tr.querySelector('.gl-e-center')?.value||null;if(ccId&&!(glState.centers||[]).some(c=>String(c.id)===String(ccId)))return toast('مركز التكلفة المختار غير متاح لك','err');const ccName=ccId?(glState.centers.find(c=>c.id===ccId)?.center_name||""):"";const combinedDesc=ccName?((lineDesc?lineDesc+" — ":"")+"[مركز: "+ccName+"]"):lineDesc;lines.push({line_no:lines.length+1,account_id:accountId,description:combinedDesc,debit,credit});}
+ for(let i=0;i<trs.length;i++){const tr=trs[i],accountId=tr.querySelector('.gl-e-account').value,debit=glAmt(tr.querySelector('.gl-e-debit').value),credit=glAmt(tr.querySelector('.gl-e-credit').value);if(!accountId&&!debit&&!credit)continue;if(!accountId)return toast('اختر الحساب في السطر '+(i+1),'err');if(debit<0||credit<0||((debit>0)===(credit>0)))return toast('كل سطر يجب أن يحتوي مبلغًا في المدين أو الدائن فقط — السطر '+(i+1),'err');if(!glState.accounts.some(a=>a.id===accountId&&glIsPostingLeafAccount(a)))return toast('الحساب المختار ليس حسابًا نهائيًا نشطًا وقابلًا للترحيل','err');totalD+=Math.round(debit*100);totalC+=Math.round(credit*100);const lineDesc=tr.querySelector('.gl-e-desc')?.value.trim()||null;const ccId=tr.querySelector('.gl-e-center')?.value||null;if(ccId&&!(glState.centers||[]).some(c=>String(c.id)===String(ccId)))return toast('مركز التكلفة المختار غير متاح لك','err');const ccName=ccId?(glState.centers.find(c=>c.id===ccId)?.center_name||""):"";const combinedDesc=ccName?((lineDesc?lineDesc+" — ":"")+"[مركز: "+ccName+"]"):lineDesc;lines.push({line_no:lines.length+1,account_id:accountId,description:combinedDesc,debit,credit});}
  if(lines.length<2)return toast('القيد يحتاج سطرين على الأقل','err');if(lines.length>50)return toast('الحد الأقصى 50 سطرًا','err');if(totalD!==totalC)return toast('القيد غير متوازن: إجمالي المدين '+glNum(totalD/100)+' وإجمالي الدائن '+glNum(totalC/100),'err');
  const btn=document.querySelector('#modalBackdrop button[onclick="glSaveEntryForm()"]');if(btn){btn.disabled=true;btn.textContent='جارٍ الحفظ…';}
  // رقم المستند بيتخزن في البيان لأن عمود reference_no مش موجود في الـschema الحالي
@@ -23875,12 +23940,13 @@ function renderSupplyGrouped(L){
 // ================= ترحيل حسابات أمر البيع (مشتريات 502 + مبيعات 503) =================
 const SUP_POST_JOURNALS={purchase:"502",sales:"503"};
 function supPostCollect(key){
-  const rows=[]; let so=null, date="";
+  const rows=[]; let so=null, date=""; const _pols=new Map();
   (state.shipments||[]).forEach(s=>{
     if(s.isReturn) return;
     const k=s.saleOrderId?"so:"+s.saleOrderId:(s.saleOrderNo?"no:"+s.saleOrderNo:"policy:"+s.id);
     if(k!==key) return;
     if(s.saleOrderId&&!so) so=(state.saleOrders||[]).find(x=>x.id===s.saleOrderId)||null;
+    _pols.set(s.id,s);
     (s.items||[]).forEach(it=>rows.push({s,it,a:supplyAmounts(s,it)}));
   });
   const f=rows[0]&&rows[0].s||{};
@@ -23896,7 +23962,7 @@ function supPostCollect(key){
     const lineBuyNet=buyVatRate?r2((+a.buyTotal||0)/(1+buyVatRate/100)):r2(+a.buyTotal||0);
     g.buy+=a.buyTotal; g.buyNet+=lineBuyNet; g.sub+=a.subtotal; g.tax+=a.tax; g.dis+=a.discount; g.total+=a.total; byGroup.set(gid,g);
   });
-  return {orderNo,so,date,customer:f.customer||(so&&so.customer)||"",supplier:f.supplier||(so&&so.supplier)||"",byGroup,count:rows.length};
+  return {orderNo,so,date,customer:f.customer||(so&&so.customer)||"",supplier:f.supplier||(so&&so.supplier)||"",byGroup,count:rows.length,policies:_pols};
 }
 // فاتورة الشراء = 0 → ممنوع الترحيل
 function supPurchaseZeroMsg(c){
@@ -48117,7 +48183,8 @@ html body:not(#_) #content .tx-page table td{height:auto!important}
     if(window.innerWidth<901) return;
     document.querySelectorAll("#content .tx-page .tbl-wrap").forEach(w=>{
       const top=w.getBoundingClientRect().top; if(top<=0&&!w.offsetParent) return;
-      const h=Math.max(220,Math.floor(window.innerHeight-top-14));
+      const _c=document.getElementById("content"),_cr=_c?_c.getBoundingClientRect():null;
+      const h=_c?Math.max(220,Math.floor(_c.clientHeight-(parseFloat(getComputedStyle(_c).paddingBottom)||0)-(top-_cr.top+_c.scrollTop)-4)):Math.max(220,Math.floor(window.innerHeight-top-14));
       w.style.maxHeight=h+"px";
     });
   }catch(e){} }
@@ -51262,8 +51329,9 @@ function upd(){
   var w=document.querySelector("#content .supply-page .sup-grouped-wrap");
   if(!w||!w.offsetParent||w.scrollWidth-w.clientWidth<=2){ proxy.style.display="none"; return; }
   bindWrap(w);
-  var r=w.getBoundingClientRect(), vh=window.innerHeight;
+  var r=w.getBoundingClientRect(), cEl=document.getElementById("content"), cb=cEl?cEl.getBoundingClientRect().bottom:window.innerHeight, vh=Math.min(window.innerHeight,cb);
   if(r.bottom<=vh-1||r.top>=vh-40||r.bottom<0){ proxy.style.display="none"; return; }
+  proxy.style.bottom=Math.max(0,window.innerHeight-vh)+"px";
   proxy.style.display="block";
   proxy.style.left=Math.max(0,r.left)+"px";
   proxy.style.width=Math.min(r.width,window.innerWidth-Math.max(0,r.left))+"px";
@@ -65232,7 +65300,9 @@ try{ if(typeof currentPage!=="undefined"&&currentPage==="purchaseInvoices"&&type
 function fit(){
  try{
   var w=document.querySelector("#content .supply-page .sup-grouped-wrap");if(!w||!w.offsetParent)return;
-  var c=document.getElementById("content"),top=Math.max(0,w.getBoundingClientRect().top+(c?c.scrollTop:0)),h=Math.max(320,Math.floor(window.innerHeight-top-14));
+  var c=document.getElementById("content"),h;
+  if(c){var cr=c.getBoundingClientRect(),pb=parseFloat(getComputedStyle(c).paddingBottom)||0,off=w.getBoundingClientRect().top-cr.top+c.scrollTop;h=Math.max(320,Math.floor(c.clientHeight-pb-off-4));}
+  else{h=Math.max(320,Math.floor(window.innerHeight-w.getBoundingClientRect().top-14));}
   if(w.dataset.fitH!==String(h)){w.dataset.fitH=String(h);w.style.maxHeight=h+"px";}
  }catch(e){}
 }
