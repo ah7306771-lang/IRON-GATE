@@ -6508,6 +6508,7 @@ const navGroups = [
     { id:"gl", tab:"dashboard", icon:"📊", label:"لوحة التحليلات المالية" },
     { id:"gl", tab:"entries", icon:"📒", label:"اليومية العامة" },
     { id:"gl", tab:"posted", icon:"📑", label:"القيود المُرحّلة" },
+    { id:"gl", tab:"recurring", icon:"🔁", label:"القيود الدورية" },
     { id:"gl", tab:"accounts", icon:"🌳", label:"دليل الحسابات" },
     { id:"gl", tab:"centers", icon:"🎯", label:"مراكز التكلفة" },
     { id:"gl", tab:"years", icon:"📅", label:"السنوات والفترات" },
@@ -8458,55 +8459,76 @@ function glSetTab(t){glState.tab=t;glState.home=false;const c=document.getElemen
 function glGoHome(){glState.home=true;const c=document.getElementById("content");if(c&&currentPage==="gl")c.innerHTML=viewGL();}
 // تحميل GL بالسنة المالية المختارة فقط (أداء أفضل بكتير على البيانات الكبيرة)
 let glActiveYearId = null; // null = كل السنوات (fallback)
-async function glLoad(force,silent){
-  if(currentPage!=="gl"&&!silent) return;
-  /* كاش قصير: إعادة فتح شاشة الحسابات خلال 30 ثانية لا تعيد تحميل كل القيود والأسطر — التحديث اليدوي وما بعد أي تعديل يفرض إعادة التحميل */
+async function glLoad(force,silent,bg){
+  if(currentPage!=="gl"&&!silent&&!bg) return;
+  /* تحميل أسرع: (1) لو فيه بيانات محمّلة قبل كده للمستخدم نفسه بتتعرض فورًا وتتحدّث في الخلفية بدون شاشة تحميل
+     (2) الأساسيات + القيود + المؤشرات + المصادر بتتحمل مع بعض مش ورا بعض (3) أسطر القيود بدفعات متوازية */
   const ck=glCacheKey();
-  if(!force && glState.loadedAt && (Date.now()-glState.loadedAt)<30000 && glState.entries && glState.loadedKey===ck){ glRender(); return; }
-  glState.loading=true; glState.error="";
-  let el=document.getElementById("glBody"); if(el) el.textContent="جاري تحميل بيانات المحاسبة…";
-  try{
-    // الأساسيات دايمًا بتتحمل (حسابات، مراكز، سنوات، فترات، يوميات)
-    const basics=[ ["accounts","gl_accounts","account_code"],["centers","gl_cost_centers","center_code"],["years","gl_fiscal_years","start_date"],["periods","gl_periods","period_no"],["journals","gl_journals","journal_code"] ];
-    const basicOut=await Promise.all(basics.map(async([k,t,o])=>{const r=await sb.from(t).select("*").order(o,{ascending:true});if(r.error)throw new Error(t+": "+r.error.message);return [k,r.data||[]]}));
-    basicOut.forEach(([k,v])=>glState[k]=v);
-    // لو مفيش سنة مختارة، اختار أحدث سنة مفتوحة أوتوماتيكيًا
-    if(!glActiveYearId){
-      const openYear = (glState.years||[]).filter(y=>y.status==='open').sort((a,b)=>String(b.start_date||'').localeCompare(String(a.start_date||'')))[0];
-      glActiveYearId = openYear?openYear.id:null;
+  const have=!!(glState.loadedAt && glState.entries && glState.loadedKey===ck && glState.loadedYear===glActiveYearId);
+  if(!force && have){
+    glRender();
+    if(Date.now()-glState.loadedAt>=30000 && !glState.bgLoading){
+      glState.bgLoading=true;
+      glLoad(true,false,true).catch(()=>{}).then(()=>{ glState.bgLoading=false; });
     }
-    // تحميل القيود والأسطر: السنة المختارة فقط (أو كل الحاجة لو مفيش سنة)
-    let entriesQuery = sb.from("gl_entries").select("*").order("entry_date",{ascending:true});
-    if(glActiveYearId) entriesQuery = entriesQuery.eq("fiscal_year_id", glActiveYearId);
-    const er = await entriesQuery;
-    if(er.error) throw er.error;
-    glState.entries = er.data||[];
-    // أسطر القيود: نجيب بس أسطر القيود اللي حمّلناها
-    const entryIds = glState.entries.map(e=>e.id);
-    if(entryIds.length){
-      // Supabase بيحدد max 1000 row لكل request — نقسّم على دفعات أصغر + range pagination
-      // دفعات 200 قيد × متوسط 3-6 أسطر = أقل من 1200، لكن نستخدم range برده علشان ضمان 100%
-      glState.lines = [];
-      for(let i=0;i<entryIds.length;i+=200){
-        const chunk = entryIds.slice(i,i+200);
-        // range pagination لضمان جلب كل الأسطر حتى لو تجاوزت الحد الافتراضي
-        let off = 0;
+    return;
+  }
+  if(!bg){
+    glState.loading=true; glState.error="";
+    let el=document.getElementById("glBody"); if(el) el.textContent="جاري تحميل بيانات المحاسبة…";
+  }
+  const sig=()=>(glState.entries||[]).length+"|"+(glState.lines||[]).length+"|"+(glState.entries||[]).reduce((m,e)=>{const u=String(e.updated_at||e.created_at||"");return u>m?u:m;},"");
+  const sig0=bg?sig():"";
+  try{
+    const sel=async(t,o)=>{const r=await sb.from(t).select("*").order(o,{ascending:true});if(r.error)throw new Error(t+": "+r.error.message);return r.data||[];};
+    const fetchEntries=async yid=>{
+      let q=sb.from("gl_entries").select("*").order("entry_date",{ascending:true});
+      if(yid) q=q.eq("fiscal_year_id",yid);
+      const er=await q; if(er.error) throw er.error; return er.data||[];
+    };
+    const fetchLines=async entries=>{
+      const ids=entries.map(e=>e.id); if(!ids.length) return [];
+      const chunks=[]; for(let i=0;i<ids.length;i+=200) chunks.push(ids.slice(i,i+200));
+      const one=async chunk=>{
+        let out=[],off=0;
         while(true){
-          const lr = await sb.from("gl_entry_lines").select("*").in("entry_id",chunk).order("entry_id").order("line_no").range(off, off+999);
+          const lr=await sb.from("gl_entry_lines").select("*").in("entry_id",chunk).order("entry_id").order("line_no").order("id").range(off,off+999);
           if(lr.error) throw lr.error;
-          const batch = lr.data||[];
-          glState.lines = glState.lines.concat(batch);
-          if(batch.length < 1000) break;
-          off += 1000;
+          const b=lr.data||[]; out=out.concat(b); if(b.length<1000) break; off+=1000;
         }
-      }
-    } else { glState.lines = []; }
+        return out;
+      };
+      let all=[];
+      for(let i=0;i<chunks.length;i+=6){ const part=await Promise.all(chunks.slice(i,i+6).map(one)); part.forEach(p=>{all=all.concat(p);}); }
+      return all;
+    };
+    const srcP=sb.from("gl_posting_sources").select("*").then(r=>r.error?[]:(r.data||[]),()=>[]);
+    const indP=glIndicatorsSync(true);
+    const basicsP=Promise.all([sel("gl_accounts","account_code"),sel("gl_cost_centers","center_code"),sel("gl_fiscal_years","start_date")].concat([sel("gl_periods","period_no"),sel("gl_journals","journal_code")]));
+    let entriesP=null;
+    if(glActiveYearId) entriesP=fetchEntries(glActiveYearId);   // السنة معروفة: القيود تتحمل مع الأساسيات
+    const [accounts,centers,years,periods,journals]=await basicsP;
+    let entries;
+    if(entriesP){ entries=await entriesP; }
+    else{
+      const openYear=(years||[]).filter(y=>y.status==='open').sort((a,b)=>String(b.start_date||'').localeCompare(String(a.start_date||'')))[0];
+      glActiveYearId=openYear?openYear.id:null;
+      entries=await fetchEntries(glActiveYearId);
+    }
+    const [lines,sources]=await Promise.all([fetchLines(entries),srcP]);
+    await indP;
+    glState.accounts=accounts; glState.centers=centers; glState.years=years; glState.periods=periods; glState.journals=journals;
+    glState.entries=(function(a){var m={},o=[];a.forEach(function(x){var k=x&&x.id!=null?String(x.id):"";if(k){if(m[k])return;m[k]=1;}o.push(x);});return o;})(entries); glState.lines=(function(a){var m={},o=[];a.forEach(function(x){var k=x&&x.id!=null?String(x.id):"";if(k){if(m[k])return;m[k]=1;}o.push(x);});return o;})(lines); glState.sources=sources;
     glScopeApply();
-    const sr=await sb.from("gl_posting_sources").select("*");
-    glState.sources=sr.error?[]:(sr.data||[]);
-    await glIndicatorsSync(true);
-    glState.loading=false; glState.loadedAt=Date.now(); glState.loadedYear=glActiveYearId; glState.loadedKey=glCacheKey(); glState.staleError=""; glRender(); if(silent&&currentPage==="apps"&&currentUser){ try{ go("apps"); }catch(_e){} }
-  }catch(e){ glState.loading=false; const _m=(e&&e.message)||String(e); if(glState.entries&&glState.entries.length){ glState.error=""; glState.staleError=_m; } else { glState.staleError=""; glState.error=_m; } glRender(); if(silent&&currentPage==="apps"&&currentUser){ try{ go("apps"); }catch(_e){} } }
+    glState.loading=false; glState.loadedAt=Date.now(); glState.loadedYear=glActiveYearId; glState.loadedKey=glCacheKey(); glState.staleError=""; glState.error="";
+    if(!bg||(currentPage==="gl"&&sig()!==sig0)) glRender();
+    if(silent&&currentPage==="apps"&&currentUser){ try{ go("apps"); }catch(_e){} }
+  }catch(e){
+    if(bg) return;
+    glState.loading=false; const _m=(e&&e.message)||String(e);
+    if(glState.entries&&glState.entries.length){ glState.error=""; glState.staleError=_m; } else { glState.staleError=""; glState.error=_m; }
+    glRender(); if(silent&&currentPage==="apps"&&currentUser){ try{ go("apps"); }catch(_e){} }
+  }
 }
 // تبديل السنة المالية النشطة في GL
 async function glSwitchYear(yearId){
@@ -11857,7 +11879,13 @@ const GL_AC_CSS=`.glra-wrap{font-family:Tahoma,Arial,sans-serif;color:#1a1a1a}
 .glra-wrap td.ty{text-align:center;font-weight:800;white-space:nowrap}
 .glra-wrap tfoot td{background:#e3ecf7;font-weight:900;color:#1f4e79;border-top:2px solid #1f4e79}
 .glra-wrap tfoot td.red{color:#c00000}
-.glra-empty{padding:30px;text-align:center;color:#6b7280}`+GL_PRO_RPT;
+.glra-empty{padding:30px;text-align:center;color:#6b7280}`+GL_PRO_RPT+`
+/* صف الرصيد الافتتاحي وصف الإجمالي: نص كحلي واضح على رمادي فاتح (كان أبيض فوق رمادي فبيختفي) */
+.glra-wrap tr.open td,.glra-wrap tr.open td.ty,.glra-wrap tr.open td.m,.glra-wrap tfoot td,.glra-wrap tfoot td.ty,.glra-wrap tfoot td.m{background:#dedede!important;color:#000080!important;font-weight:900!important;border-top:1.5px solid #000080!important}
+/* خط عريض وأرقام المدين والدائن في منتصف العمود */
+.glra-wrap td,.glra-wrap th{font-weight:800}.glra-wrap td.m,.glra-wrap td.ty,.glra-wrap td.c{text-align:center!important;font-weight:900}
+/* الأحمر القوي للأرقام الحمراء في كشف الحساب وميزان المراجعة (شاشة + طباعة + PDF) */
+.glra-wrap td.red,.glra-wrap tr.open td.red,.glra-wrap tfoot td.red,.gltb-wrap td.red,.gltb-wrap tfoot td.red,.gltb-wrap td.m.red{background-color:inherit;color:#8b0000!important;font-weight:900!important}.glra-wrap tr.open td.red,.glra-wrap tfoot td.red{background:#dedede!important;border-top:1.5px solid #000080!important}`;
 function glFirstLeafCode(){
   try{
     const leafs=glState.accounts.filter(a=>{try{return glIsPostingLeafAccount(a);}catch(e){return false;}});
@@ -12246,7 +12274,9 @@ function glAcBuild(){
   const cByName={};glState.centers.forEach(c=>{const k=String(c.center_name||'').trim();if(!(k in cByName))cByName[k]=c;});
   const ccRe1=/\s*—\s*\[مركز:\s*([^\]]+)\]\s*$/,ccRe2=/^\[مركز:\s*([^\]]+)\]\s*$/;
   const per={};
+  const _seenL=new Set();
   glState.lines.forEach(l=>{
+    if(l.id!=null){const k=String(l.id);if(_seenL.has(k))return;_seenL.add(k);}
     const e=eMap[l.entry_id];if(!e)return;
     const a=acc[l.account_id];if(!a)return;
     const code=String(a.account_code||'');
@@ -12411,7 +12441,9 @@ function glAcPrintHtml(d,standalone){
 .glra-master .ttl{background:#fff;padding:1px 4px;font-size:9px;font-weight:900;color:#000080;border-bottom:1px solid #777}.glra-master .ttl .cd{font-size:8px;padding:0 3px;border:0;background:transparent}
 .glra-chips{display:flex;gap:3px;flex-wrap:wrap;padding:1px 3px;background:#fff}.glra-chips span{background:#fff;border:0;border-radius:0;padding:0 3px;font-size:7px;color:#000080}.glra-wrap table{width:100%;border-collapse:collapse;table-layout:auto;font-size:8px;line-height:1.02}.glra-wrap th{background:#c9c9c9;color:#000080;padding:1.5px 2px;border:1px solid #222;white-space:nowrap;font-size:7.5px;font-weight:900}.glra-wrap td{padding:1px 2px;border:1px solid #333;vertical-align:middle;height:13px;font-size:7.5px;white-space:nowrap}.glra-wrap tbody tr:nth-child(even){background:#fff}.glra-wrap tr.open td,.glra-wrap tfoot td{background:#dedede!important;color:#000080;font-weight:900}.glra-wrap td.c,.glra-wrap td.m,.glra-wrap td.ty{font-size:7.5px;white-space:nowrap}.glac-lnk{color:#1f4e79;text-decoration:underline;cursor:pointer}.glra-wrap td.m{font-variant-numeric:tabular-nums}.glra-wrap td.red{color:#c00000}.glra-wrap td.bal{font-weight:900;color:#111}
 @media print{.glac-lnk{color:#000!important;text-decoration:none!important;cursor:default}html,body{margin:0!important;padding:0!important;font-size:8px!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}.glra-wrap table{page-break-inside:auto}.glra-wrap thead{display:table-header-group}.glra-wrap tfoot{display:table-footer-group}.glra-wrap tr{break-inside:avoid;page-break-inside:avoid}.glra-rpt-brand,.glra-rpt-foot{break-inside:avoid}}
-${GL_PRO_PRINT}</style></head><body>${glAcBrandHeader()}${glAcBody(d)}${glAcBrandFooter()}${standalone?'':'<script>window.onload=()=>setTimeout(()=>window.print(),300);<\/script>'}</body></html>`;
+${GL_PRO_PRINT}
+.glra-wrap table{font-size:9.5px!important;line-height:1.15!important}.glra-wrap th,.glra-wrap td,.glra-wrap td.c,.glra-wrap td.m,.glra-wrap td.ty{font-size:9.5px!important;height:16px!important;padding:1.5px 3px!important}.glra-wrap td.m,.glra-wrap td.ty,.glra-wrap td.c{text-align:center!important}.glra-chips span{font-size:8px!important}.glra-master .ttl{font-size:10.5px!important}.glra-wrap tbody td.ty{color:#111!important}
+</style></head><body>${glAcBrandHeader()}${glAcBody(d)}${glAcBrandFooter()}${standalone?'':'<script>window.onload=()=>setTimeout(()=>window.print(),300);<\/script>'}</body></html>`;
 }
 function glAcPrint(d){
   const w=window.open('','_blank','width=1200,height=850');if(!w)return toast('اسمح بفتح النوافذ المنبثقة للطباعة','err');
@@ -12557,7 +12589,8 @@ const GL_TB_CSS=`.gltb-wrap{font-family:Tahoma,Arial,sans-serif;color:#1a1a1a}
 .gltb-wrap tr.lv1 td{font-weight:900;background:#eaf2fb}
 .gltb-wrap tr.lv2 td{font-weight:800}
 .gltb-wrap td.nm.i1{padding-right:20px}.gltb-wrap td.nm.i2{padding-right:34px}.gltb-wrap td.nm.i3{padding-right:48px}.gltb-wrap td.nm.i4{padding-right:62px}.gltb-wrap td.nm.i5{padding-right:76px}
-.gltb-empty{padding:30px;text-align:center;color:#6b7280}`+GL_PRO_RPT+GL_TBX_CSS;
+.gltb-empty{padding:30px;text-align:center;color:#6b7280}`+GL_PRO_RPT+GL_TBX_CSS+`
+.gltb-wrap td.red,.gltb-wrap td.m.red,.gltb-wrap tfoot td.red{color:#8b0000!important;font-weight:900!important}`;
 function glLastAccountCode(){
   try{
     const accs=glState.accounts.slice().sort((a,b)=>String(a.account_code).localeCompare(String(b.account_code),'en',{numeric:true}));
@@ -12797,6 +12830,7 @@ ${GL_PRO_PRINT}
  .gltb-wrap th{padding:1.5px 2px}
  .glra-rpt-foot{break-inside:avoid}
 }
+.gltb-wrap td,.gltb-wrap th{font-size:10px!important;font-weight:800!important}.gltb-wrap td.m,.gltb-wrap td.red,.gltb-wrap tr.grand td.m{text-align:center!important;font-weight:900!important}.gltb-wrap td{height:16px!important}.gltb-wrap td.red,.gltb-wrap td.m.red{color:#8b0000!important}
 </style></head><body data-cell-wrap="1" data-report-info="${glTbPdfInfo(d)}">${glTbBrandHeader()}${glTbBody(d)}${glTbBrandFooter()}${standalone?'':'<script>window.onload=()=>setTimeout(()=>window.print(),300);<\/script>'}</body></html>`;
 }
 function glTbSave(){
@@ -12820,7 +12854,9 @@ function glTbBuild(){
   const chain=a=>{if(chainCache[a.id])return chainCache[a.id];const out=[];let c=a,g=0;while(c&&g++<12){out.push(c);c=c.parent_id?acc[c.parent_id]:null;}return chainCache[a.id]=out;};
   const inRange=a=>{const code=String(a.account_code||'');if(f.accFrom&&code<f.accFrom)return false;if(f.accTo&&code.slice(0,f.accTo.length)>f.accTo)return false;return true;};
   const agg={};let tOD=0,tOC=0,tMD=0,tMC=0;
+  const _seenL=new Set();
   glState.lines.forEach(l=>{
+    if(l.id!=null){const k=String(l.id);if(_seenL.has(k))return;_seenL.add(k);}
     const e=eMap[l.entry_id];if(!e)return;const a=acc[l.account_id];if(!a)return;
     const dt=day(e);if(dt>f.to)return;
     const dr=Number(l.debit||0),cr=Number(l.credit||0);
@@ -24383,7 +24419,7 @@ async function supPostBoth(key){
       if(kind==="purchase"&&p.c&&supPurchaseZeroMsg(p.c)) continue; // لا مشتريات (بيع من رصيد / سعر شراء صفر) → مبيعات فقط
       if(p.errs.length){ errs.push(lbl[kind]+": "+p.errs.join("، ")); continue; }
       const r=await supDoPostKind({silent:true,ctx:{c:p.c,sup:p.sup,cus:p.cus,wh:p.wh,ind:sh.ind,journals:sh.journals,bad:0,postingsOk:true,posted:null,kind}});
-      if(r&&r.ok) done.push(lbl[kind]+" "+r.entryNo); else errs.push(lbl[kind]+": "+((r&&r.error)||"فشل الترحيل"));
+      if(r&&r.ok) done.push(lbl[kind]+(r.entryNo?" "+r.entryNo:"")); else errs.push(lbl[kind]+": "+((r&&r.error)||"فشل الترحيل"));
     }
     window._supPostMapAt=0; await supEnsurePostMap(true);
     if(done.length) toast("تم ترحيل أمر البيع "+no+" — "+done.join(" / "),errs.length?"warn":"ok");
@@ -34554,7 +34590,12 @@ function openMyPassword(first){
       if(!verified) return;
       const up = await sb.auth.updateUser({ password:a });
       if(up.error){ toast("تعذر تغيير كلمة المرور: "+up.error.message,"err"); return; }
-      sb.rpc("password_changed").then(()=>{},()=>{});
+      /* كان الاستدعاء بيتنفذ ويتجاهل أي خطأ؛ لو فشل علامة "تغيير الباسورد" بتفضل على السيرفر وتتطلب التغيير في كل دخول. دلوقتي بنستنى النتيجة ونتأكد من السيرفر */
+      let _pcErr=null; try{ const _pc=await sb.rpc("password_changed"); if(_pc&&_pc.error) _pcErr=_pc.error; }catch(e){ _pcErr=e; }
+      let _srv=null; try{ const _pr=await sb.from("profiles").select("must_change").eq("id",(chk.data&&chk.data.user&&chk.data.user.id)||(up.data&&up.data.user&&up.data.user.id)).maybeSingle(); if(_pr&&!_pr.error&&_pr.data) _srv=_pr.data.must_change; }catch(e){}
+      if(_pcErr||_srv===true){ try{ console.warn("password_changed did not clear must_change",_pcErr,_srv); }catch(e){}
+        audit("user_pass","تغيير كلمة المرور الشخصية");
+        toast("تم تغيير كلمة المرور، لكن علامة الباسورد المؤقت لم تُمسح على السيرفر"+(_pcErr?(": "+(_pcErr.message||_pcErr)):"")+". بلّغ المدير.","err"); updateTopbarUser(); return; }
       u.mustChange=false; audit("user_pass","تغيير كلمة المرور الشخصية");
       toast("تم تغيير كلمة المرور","ok"); updateTopbarUser();
     })();
@@ -48583,6 +48624,8 @@ html body:not(#_) .topbar .ap-menus .ap-dd button>span:first-child{width:28px;he
  try{var ih=Object.getOwnPropertyDescriptor(Element.prototype,"innerHTML");if(ih&&ih.set&&ih.get&&!Element.prototype.__igBrandHtml){Object.defineProperty(Element.prototype,"innerHTML",{get:ih.get,set:function(v){return ih.set.call(this,rep(v));},configurable:true});Element.prototype.__igBrandHtml=true;}}catch(e){}
  try{var ia=Element.prototype.insertAdjacentHTML;if(ia&&!Element.prototype.__igBrandAdjacent){Element.prototype.insertAdjacentHTML=function(pos,v){return ia.call(this,pos,rep(v));};Element.prototype.__igBrandAdjacent=true;}}catch(e){}
  try{var w=Document.prototype.write;Document.prototype.write=function(){return w.apply(this,Array.prototype.map.call(arguments,rep));};}catch(e){}
+ /* نوافذ الطباعة/المعاينة الجديدة (window.open) لها Document مستقل ما بيشملهوش التعديل فوق، فكان __IG_COMPANY_BRAND__ بيظهر زي ما هو: بنغلّف write في النافذة نفسها */
+ try{var wo=window.open;if(wo&&!wo.__igBrandOpen){var nwo=function(){var nw=wo.apply(this,arguments);try{if(nw&&nw.document&&!nw.__igBrandW){var d0=nw.document,dw=d0.write;d0.write=function(){return dw.apply(d0,Array.prototype.map.call(arguments,rep));};var dl=d0.writeln;d0.writeln=function(){return dl.apply(d0,Array.prototype.map.call(arguments,rep));};nw.__igBrandW=1;}}catch(e){}return nw;};nwo.__igBrandOpen=true;window.open=nwo;}}catch(e){}
  try{var d=Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype,"srcdoc");if(d&&d.set)Object.defineProperty(HTMLIFrameElement.prototype,"srcdoc",{get:d.get,set:function(v){d.set.call(this,rep(v));},configurable:true});}catch(e){}
  var t=0,iv=setInterval(function(){t++;if(t>120)clearInterval(iv);
   try{if(window.XLSX&&XLSX.utils&&!XLSX.utils.__ig){["aoa_to_sheet","json_to_sheet"].forEach(function(k){var a=XLSX.utils[k];if(typeof a==="function"&&!a.__igBrand){var f=function(x,o){try{if(Array.isArray(x))x=x.map(function(r){return Array.isArray(r)?r.map(rep):r;});else if(x&&typeof x==="object")x=Object.keys(x).reduce(function(z,k){z[k]=typeof x[k]==="string"?rep(x[k]):x[k];return z;},{});}catch(e){}return a.call(this,x,o);};f.__igBrand=true;XLSX.utils[k]=f;}});XLSX.utils.__ig=1;}}catch(e){}
@@ -57725,7 +57768,7 @@ body.page-shipments .ig-items-card table.items thead{display:table-header-group!
         if(kind==="purchase"&&p.c&&supPurchaseZeroMsg(p.c)) continue;
         if(p.errs.length){ errs.push(lbl[kind]+": "+p.errs.join("، ")); continue; }
         const r=await supDoPostKind({silent:true,ctx:{c:p.c,sup:p.sup,cus:p.cus,wh:p.wh,ind:sh.ind,journals:sh.journals,bad:0,postingsOk:true,posted:null,kind}});
-        if(r&&r.ok) okK.push(lbl[kind]+" "+r.entryNo); else errs.push(lbl[kind]+": "+((r&&r.error)||"فشل الترحيل"));
+        if(r&&r.ok) okK.push(lbl[kind]+(r.entryNo?" "+r.entryNo:"")); else errs.push(lbl[kind]+": "+((r&&r.error)||"فشل الترحيل"));
       }
       window._supPostMapAt=0; await window.supEnsurePostMap(true);
       if(okK.length) toast("تم ترحيل أمر البيع "+no+" — "+okK.join(" / "),errs.length?"warn":"ok");
@@ -61879,7 +61922,7 @@ html body aside nav .navsub{overflow:visible!important}
    }
    if(!silent)toast(em.indexOf('الأمر')===0||em.indexOf('للأمر')===0||em.indexOf('يوجد')===0?em:'لم تكتمل العملية: '+em,'err');return {ok:false,error:em}}finally{window.piPurchaseBusy=false}
  };
- window.supDoPostKind=async function(opts){const X=opts?.ctx||window._supPostCtx;if(X?.kind!=='purchase')return legacyPost.apply(this,arguments);const r=await piAtomicPurchase(X.c.orderNo,X.wh?.id,X.ind?.vat_account,false,!!opts?.silent);if(r.ok&&!opts?.silent)closeModal();return r};
+ window.supDoPostKind=async function(opts){const X=opts?.ctx||window._supPostCtx;if(X?.kind!=='purchase')return legacyPost.apply(this,arguments);const r=await piAtomicPurchase(X.c.orderNo,X.wh?.id,X.ind?.vat_account,false,!!opts?.silent);if(r.ok&&!r.entryNo){r.entryNo=r.entry_no||r.entryNumber||'';if(!r.entryNo){try{const q=await sb.from('sale_order_postings').select('entry_no').eq('order_no',X.c.orderNo).eq('kind','purchase').maybeSingle();r.entryNo=(q&&q.data&&q.data.entry_no)||'';}catch(_){}}}if(r.ok&&!opts?.silent)closeModal();return r};
  window.supUnpostKind=async function(){const X=window._supPostCtx;if(X?.kind!=='purchase')return legacyUnpost.apply(this,arguments);if(!X.posted)return;const r=await piAtomicPurchase(X.c.orderNo,X.wh?.id,X.ind?.vat_account,true);if(r.ok)closeModal();return r};
  window.piMirrorPosting=async function(unpost){const d=igPurchaseDraft;if(!d?._pm||!d.sourceSaleOrderNo)return toast('لا يوجد أمر مرتبط صالح للترحيل','err');const no=d.sourceSaleOrderNo,warehouse=d.warehouseId,id=d.id;await glIndicatorsSync(true);let p;try{p=await preview(no)}catch(e){return toast(e.message||String(e),'err')}if((p.posting?.status==='posted')!==unpost)return toast('تغيرت حالة قيد الأمر، حدّث الفاتورة قبل المتابعة','err');const r=await piAtomicPurchase(no,warehouse,window.glIndicators?.vat_account,unpost);if(r.ok){ /* بعد الترحيل/إلغاء الترحيل نقفل الشاشة ونرجع للقائمة (كانت بتفضل مفتوحة) */ if(currentPage==='purchaseInvoices')igPurchaseBack(); else{ igPurchaseEditing=null;igPurchaseFormOpen=false;igPurchaseDraft=null; go(currentPage); } }};
  const view=window.pmProfessionalView;
@@ -64935,7 +64978,7 @@ function trbComputeCon(def,from,to){
       if(bad) continue;
       for(var j=0;j<stale.length;j++){
         var kind=stale[j], p2=prep[kind], entryNo=String(pm[no+"|"+kind]||""), u;
-        if(kind==="purchase"&&/^SP-/.test(entryNo)){
+        if(kind==="purchase"){
           var ar=await piAtomicPurchase(no,p2.wh&&p2.wh.id,sh.ind&&sh.ind.vat_account,true,true);
           u={ok:!!(ar&&ar.ok),msg:ar&&ar.error};
         }else{
