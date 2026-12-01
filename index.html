@@ -10369,7 +10369,7 @@ function glRenderRptExp(){
   const sum=`${glAcDmy(f.from)} ← ${glAcDmy(f.to)}`;
   const collapsed=!!f._collapsed;
   const seg=(d,cls,lb)=>`<button type="button" class="${cls} ${f.dest===d?'active':''}" onclick="glRptSetDest('exp','${d}',this)">${lb}</button>`;
-  return `<style>${GL_TB_CSS} ${GL_EXP_CSS} ${GL_TB_FLT_CSS}${glProFlt("gltb")}${glTbfExpCss()}</style>${warn}
+  return `<style>${GL_TB_CSS} ${GL_EXP_CSS} ${GL_EXP_PRINT_CSS} ${GL_TB_FLT_CSS}${glProFlt("gltb")}${glTbfExpCss()}</style>${warn}
   <div class="gltb-card tbf ${collapsed?'collapsed':''}" id="glExpFilterCard">
     <div class="gltb-card-hd" onclick="glRptToggle('exp')">
       <div class="tbf-ttl"><b>تحليل المصروفات الشهري</b><small>صفحة فلترة تقرير تحليل المصروفات الشهري - تحديد المعايير لعرض التقرير</small></div>
@@ -10390,6 +10390,7 @@ function glRenderRptExp(){
         <div class="gltb-fld"><span>العملة</span><div class="tbf-cur">الجنيه المصرى (EGP)</div></div>
         <div class="tbf-chks">
           <label class="gltb-chk" title="حسب مؤشر النظام «حساب تكلفة المبيعات»"><input type="checkbox" id="glExpCogs" ${f.cogs!==false?'checked':''} onchange="glExpSave()"> إدراج تكلفة البضاعة المباعة</label>
+          <label class="gltb-chk"><input type="checkbox" id="glExpOnly" ${f.only?'checked':''} onchange="glExpSave()"> هذا المستوى فقط (بدون الأبهات)</label>
           <label class="gltb-chk"><input type="checkbox" id="glExpNoZero" ${f.noZero?'checked':''} onchange="glExpSave()"> إخفاء الحسابات الصفرية</label>
         </div>
       </div>
@@ -10411,7 +10412,7 @@ function glRenderRptExp(){
 function glExpSave(){
   const f=glExpState(),g=id=>document.getElementById(id);
   f.from=g('glExpFrom')?.value||f.from||'';f.to=g('glExpTo')?.value||f.to||'';
-  f.level=Number(g('glExpLevel')?.value)||6;f.noZero=!!g('glExpNoZero')?.checked;if(g('glExpLastN'))f.lastN=Math.max(0,Math.min(60,parseInt(g('glExpLastN').value,10)||0));f.cogs=g('glExpCogs')?!!g('glExpCogs').checked:(f.cogs!==false);f.dest=g('glExpDest')?.value||f.dest||'preview';
+  f.level=Number(g('glExpLevel')?.value)||6;f.noZero=!!g('glExpNoZero')?.checked;if(g('glExpOnly'))f.only=!!g('glExpOnly').checked;if(g('glExpLastN'))f.lastN=Math.max(0,Math.min(60,parseInt(g('glExpLastN').value,10)||0));f.cogs=g('glExpCogs')?!!g('glExpCogs').checked:(f.cogs!==false);f.dest=g('glExpDest')?.value||f.dest||'preview';
   const sm=g('glExpSum');if(sm)sm.textContent=glAcDmy(f.from)+' ← '+glAcDmy(f.to);
 }
 function glExpBuild(){
@@ -10469,8 +10470,9 @@ function glExpBuild(){
   let rows=Object.values(agg).filter(o=>{
     if(hideRoot&&o.depth===0)return false;
     if(o.depth>f.level)return false;
+    if(f.only&&o.depth!==f.level)return false;
     return true;
-  }).map(o=>({a:o.a,depth:o.depth,v:o.v,isParent:glState.accounts.some(c=>c.parent_id===o.a.id&&chainOf(c)),...calc(o.v)}));
+  }).map(o=>({a:o.a,depth:o.depth,v:o.v,isParent:f.only?false:glState.accounts.some(c=>c.parent_id===o.a.id&&chainOf(c)),...calc(o.v)}));
   // الصفوف اللي مفيهاش أي حركة في الفترة بتتخفي دايمًا (الأب بيفضل لو فيه ابن ظاهر) ويظهر عدد المخفي في ملحوظة فوق التقرير
   const nBefore=rows.length;
   {const live=new Set(rows.filter(r=>!(z(r.total)&&r.v.every(z))).map(r=>String(r.a.id)));
@@ -10507,7 +10509,7 @@ function glExpBody(d,opt){
   }).join('');
   const gr=`<tr class="grand"><td colspan="2">إجمالي المصروفات</td>${grand.v.map(num).join('')}<td class="m">${glTbFmt(grand.total)}</td>${chgCell(grand.chg)}${pctCell(grand.pct,grand.chg)}</tr>`;
   const th=`<tr><th>الكود</th><th>البيان</th>${months.map(m=>`<th class="mth">${m.label}</th>`).join('')}<th class="tot">الإجمالي</th><th class="chg">التغير (آخر شهرين)</th><th class="chg">نسبة التغير</th></tr>`;
-  return `<div class="gltb-wrap glexp-wrap${opt.print?' glexp-print':''}">${head}<table><thead>${th}</thead><tbody>${body}</tbody><tfoot>${gr}</tfoot></table></div>`;
+  return `<div class="gltb-wrap glexp-wrap glexp-print">${head}<table><thead>${th}</thead><tbody>${body}</tbody><tfoot>${gr}</tfoot></table></div>`;
 }
 const GL_EXP_PRINT_CSS=`
 .gltb-wrap.glexp-print{width:100%}
@@ -10527,9 +10529,28 @@ const GL_EXP_PRINT_CSS=`
 .glexp-print td.up{color:#b42318!important}.glexp-print td.dn{color:#176b3a!important}
 .glexp-print thead{display:table-header-group}.glexp-print tfoot{display:table-row-group}
 .glexp-print tr{page-break-inside:avoid}
+.glexp-print td.m,.glexp-print td.m.z,.glexp-print td.m.cl{text-align:center!important}
+.glexp-print td{padding:4px 6px}
+.glexp-print th.mth{display:table-cell;border-radius:0;border:1px solid #3d5f8a;padding:7px 6px;font-size:10.5px;line-height:normal;letter-spacing:0;gap:0}
+.glexp-wrap .gltb-head{border-radius:0;margin:0 0 4px}
+.glexp-wrap .gltb-head .top{padding:3px 10px;background:#14375e}
+.glexp-wrap .gltb-head .co{font-size:10px}
+.glexp-wrap .gltb-head .rn{font-size:12.5px}
+.glexp-wrap .gltb-chips{padding:3px 8px;gap:3px 5px}
+.glexp-wrap .gltb-chips span{padding:1px 8px;font-size:10px}
+.glexp-wrap .gltb-note{padding:3px 10px!important;font-size:10.5px!important}
+#glExpOut .glexp-print th{position:sticky;top:0;z-index:2}
+@media print{
+.glra-rpt-brand{padding:0 0 4px;margin:0 0 4px;border-bottom-width:2px}
+.glra-rpt-brand .lgo{flex:0 0 150px}.glra-rpt-brand .lgo img{height:32px}
+.glra-rpt-brand .co-info h1{font-size:15px}.glra-rpt-brand .co-info p{margin:1px 0 0;font-size:10px}
+.glra-rpt-brand .dev{flex:0 0 150px}.glra-rpt-brand .dev img{height:26px}
+.glra-rpt-foot{margin-top:4px;padding:3px 10px}
+.glexp-print th{position:static!important}
+}
 `;
 function glExpPrintHtml(d,standalone){
-  return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>تحليل المصروفات الشهري</title><style>${GL_RPT_PAGE_CSS}${GL_TB_CSS} ${GL_EXP_CSS} ${GL_PRO_PRINT} ${GL_EXP_PRINT_CSS}</style></head><body>${glRptBrandHeader('تحليل المصروفات الشهري')}${glExpBody(d,{print:true}).split('__IG_COMPANY_BRAND__').join(glEsc(glCurrentCompanyName()))}${glTbBrandFooter()}</body></html>`;
+  return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>تحليل المصروفات الشهري</title><style>${GL_RPT_PAGE_CSS.replace('margin:10mm','margin:6mm')}${GL_TB_CSS} ${GL_EXP_CSS} ${GL_PRO_PRINT} ${GL_EXP_PRINT_CSS}</style></head><body>${glRptBrandHeader('تحليل المصروفات الشهري')}${glExpBody(d,{print:true}).split('__IG_COMPANY_BRAND__').join(glEsc(glCurrentCompanyName()))}${glTbBrandFooter()}</body></html>`;
 }
 function glExpPrint(d){
   const w=window.open('','_blank','width=1200,height=850');if(!w)return toast('اسمح بفتح النوافذ المنبثقة للطباعة','err');
@@ -12429,8 +12450,17 @@ function glAcBrandFooter(){
   const today=new Date().toLocaleDateString('ar-EG');
   return `<div class="glra-rpt-foot">طُبع بتاريخ ${today} · ${glCurrentCompanyName()}</div>`;
 }
+function glAcRepeatHead(body,brand,d){
+  const ncol=(str,off)=>{const t=str.slice(off,str.indexOf('</tr>',off));return (t.match(/<th\b/g)||[]).length||8;};
+  if(d&&d.f&&d.f.detail){
+    return brand+body.replace(/(<section[^>]*>)([\s\S]*?)(<table>)<thead>/g,function(m,sec,master,tb,off,str){
+      return sec+tb+'<thead><tr class="rpt-rep"><td colspan="'+ncol(str,off+m.length)+'">'+master+'</td></tr>';});
+  }
+  return body.replace(/(<div class="glra-wrap">)([\s\S]*?)(<table>)<thead>/,function(m,wr,master,tb,off,str){
+    return wr+tb+'<thead><tr class="rpt-rep"><td colspan="'+ncol(str,off+m.length)+'">'+brand+master+'</td></tr>';});
+}
 function glAcPrintHtml(d,standalone){
-  return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>كشف حساب لكل الحسابات</title><style>@page{size:A4 landscape;margin:4mm}*{box-sizing:border-box}body{margin:0;font-size:9px;font-family:Tahoma,Arial,sans-serif}thead{display:table-header-group}tfoot{display:table-footer-group}tr{page-break-inside:avoid;break-inside:avoid}@media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact}}${GL_AC_CSS}
+  return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>كشف حساب لكل الحسابات</title><style>@page{size:A4 landscape;margin:9mm 4mm 4mm}*{box-sizing:border-box}body{margin:0;font-size:9px;font-family:Tahoma,Arial,sans-serif}thead{display:table-header-group}tfoot{display:table-footer-group}tr{page-break-inside:avoid;break-inside:avoid}@media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact}}${GL_AC_CSS}
 .glra-rpt-brand{display:grid;grid-template-columns:1fr 2fr 1fr;align-items:center;padding:2px 4px;background:#fff;border-bottom:1px solid #777;margin:0 0 3px;border-radius:0;min-height:34px}
 .glra-rpt-brand .lgo{grid-column:3;grid-row:1;justify-self:end}.glra-rpt-brand .lgo img{height:36px;width:auto;max-width:82px;object-fit:contain}
 .glra-rpt-brand .co-info{grid-column:2;grid-row:1;text-align:center}.glra-rpt-brand .co-info h1{font-size:11px;margin:0;color:#c00000}.glra-rpt-brand .co-info p{font-size:7px;margin:1px 0 0}
@@ -12443,7 +12473,8 @@ function glAcPrintHtml(d,standalone){
 @media print{.glac-lnk{color:#000!important;text-decoration:none!important;cursor:default}html,body{margin:0!important;padding:0!important;font-size:8px!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}.glra-wrap table{page-break-inside:auto}.glra-wrap thead{display:table-header-group}.glra-wrap tfoot{display:table-footer-group}.glra-wrap tr{break-inside:avoid;page-break-inside:avoid}.glra-rpt-brand,.glra-rpt-foot{break-inside:avoid}}
 ${GL_PRO_PRINT}
 .glra-wrap table{font-size:9.5px!important;line-height:1.15!important}.glra-wrap th,.glra-wrap td,.glra-wrap td.c,.glra-wrap td.m,.glra-wrap td.ty{font-size:9.5px!important;height:16px!important;padding:1.5px 3px!important}.glra-wrap td.m,.glra-wrap td.ty,.glra-wrap td.c{text-align:center!important}.glra-chips span{font-size:8px!important}.glra-master .ttl{font-size:10.5px!important}.glra-wrap tbody td.ty{color:#111!important}
-</style></head><body>${glAcBrandHeader()}${glAcBody(d)}${glAcBrandFooter()}${standalone?'':'<script>window.onload=()=>setTimeout(()=>window.print(),300);<\/script>'}</body></html>`;
+@page{@top-left{content:"صفحة " counter(page) " من " counter(pages);font:700 11px Tahoma,Arial,sans-serif;color:#14375e}}${standalone?'':`.glra-wrap th{background:#fff!important;color:#000!important;border:1.5px solid #000!important;font-weight:900!important}.glra-master .top{background:#fff!important;color:#000!important;border:1.5px solid #000!important}.glra-master .top .co,.glra-master .top .rn{color:#000!important;opacity:1!important}.glra-master .ttl{background:#fff!important;color:#000!important;border:1px solid #000!important}.glra-master .ttl .cd{border-color:#000!important;color:#000!important}.glra-chips,.glra-chips span{background:#fff!important;color:#000!important;border-color:#555!important}.glra-chips span b{color:#000!important}.glra-wrap td{border-bottom:1px solid #333!important;color:#000}.glra-wrap td.red{color:#8b0000!important}.glra-wrap tfoot td{background:#fff!important;color:#000!important;border:1.5px solid #000!important;border-top:2.5px solid #000!important;font-weight:900!important}.glra-wrap tfoot td.red{color:#8b0000!important}.glra-wrap tr.open td{background:#f2f2f2!important;color:#000!important;border-bottom:1.5px solid #000!important}.glra-wrap tr.open td.red{color:#8b0000!important}.glra-rpt-brand{border-bottom:2px solid #000!important}.glra-rpt-brand .co-info h1,.glra-rpt-brand .co-info p{color:#000!important}`}.glra-wrap tr.rpt-rep>td{padding:0!important;border:0!important;height:auto!important;background:#fff!important;font-weight:400!important;text-align:right!important}.glra-wrap tr.rpt-rep .glra-rpt-brand{margin-bottom:4px}
+</style></head><body>${standalone?glAcBrandHeader()+glAcBody(d):glAcRepeatHead(glAcBody(d),glAcBrandHeader(),d)}${glAcBrandFooter()}${standalone?'':'<script>window.onload=()=>setTimeout(()=>window.print(),300);<\/script>'}</body></html>`;
 }
 function glAcPrint(d){
   const w=window.open('','_blank','width=1200,height=850');if(!w)return toast('اسمح بفتح النوافذ المنبثقة للطباعة','err');
@@ -12777,6 +12808,11 @@ function glTbPdfInfo(d){
   parts.push(t.balanced?'متزن ✓':'غير متزن ✗');
   return glEsc(parts.join(' · '));
 }
+function glTbRepeatHead(body,brand){
+  const m=/^(<div class="gltb-wrap tbx">)([\s\S]*?)(<table[^>]*>)(<colgroup>[\s\S]*?<\/colgroup>)?<thead>/.exec(body);
+  if(!m) return brand+body;
+  return m[1]+m[3]+(m[4]||'')+'<thead><tr class="rpt-rep"><td colspan="8">'+brand+m[2]+'</td></tr>'+body.slice(m[0].length);
+}
 function glTbPrintHtml(d,standalone){
   return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>ميزان المراجعة</title><style>@page{size:A4 landscape;margin:10mm}*{box-sizing:border-box}body{margin:0;font-size:11px;font-family:Tahoma,Arial,sans-serif}thead{display:table-header-group}tfoot{display:table-footer-group}tr{page-break-inside:avoid}@media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact}}${GL_TB_CSS}
 .glra-rpt-brand{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;background:#fff;border-bottom:3px solid #14375e;margin-bottom:10px}
@@ -12831,7 +12867,8 @@ ${GL_PRO_PRINT}
  .glra-rpt-foot{break-inside:avoid}
 }
 .gltb-wrap td,.gltb-wrap th{font-size:10px!important;font-weight:800!important}.gltb-wrap td.m,.gltb-wrap td.red,.gltb-wrap tr.grand td.m{text-align:center!important;font-weight:900!important}.gltb-wrap td{height:16px!important}.gltb-wrap td.red,.gltb-wrap td.m.red{color:#8b0000!important}body:not([data-report-info]) .gltb-wrap.tbx td,body:not([data-report-info]) .gltb-wrap.tbx td.m,body:not([data-report-info]) .gltb-wrap.tbx td.c,body:not([data-report-info]) .gltb-wrap.tbx td.nm{font-size:15px!important;height:34px!important;padding:5px 10px!important;line-height:1.3!important}body:not([data-report-info]) .gltb-wrap.tbx th,body:not([data-report-info]) .gltb-wrap.tbx thead tr.sub th{font-size:15px!important;padding:7px 10px!important;height:38px!important}body:not([data-report-info]) .gltb-wrap.tbx tr.grand td{font-size:16px!important;height:40px!important}body:not([data-report-info]) .gltb-wrap.tbx .gltb-head .rn,body:not([data-report-info]) .gltb-wrap.tbx th.hn{font-size:18px!important}body:not([data-report-info]) .gltb-wrap.tbx .gltb-chips span{font-size:13px!important}
-</style></head><body data-cell-wrap="1" data-report-info="${glTbPdfInfo(d)}">${glTbBrandHeader()}${glTbBody(d)}${glTbBrandFooter()}${standalone?'':'<script>window.onload=()=>setTimeout(()=>window.print(),300);<\/script>'}</body></html>`;
+@page{@top-left{content:"صفحة " counter(page) " من " counter(pages);font:700 11px Tahoma,Arial,sans-serif;color:#14375e}}body[data-report-info] .gltb-wrap.tbx th,body[data-report-info] .gltb-wrap.tbx th.g1,body[data-report-info] .gltb-wrap.tbx th.g2,body[data-report-info] .gltb-wrap.tbx th.g3,body[data-report-info] .gltb-wrap.tbx thead tr.sub th{background:#fff!important;color:#000!important;border:1.5px solid #000!important;font-weight:900!important}body[data-report-info] .gltb-wrap.tbx tfoot tr.grand td,body[data-report-info] .gltb-wrap.tbx tr.grand td{background:#fff!important;color:#000!important;border:1.5px solid #000!important;border-top:2.5px solid #000!important;font-weight:900!important}body[data-report-info] .gltb-wrap.tbx tfoot tr.grand td.red{color:#8b0000!important}body[data-report-info] .gltb-wrap.tbx td{border-color:#222!important;color:#000!important}body[data-report-info] .gltb-wrap.tbx td.red{color:#8b0000!important}body[data-report-info] .gltb-wrap.tbx .gltb-head .top,body[data-report-info] .gltb-wrap.tbx .gltb-head .rn,body[data-report-info] .gltb-wrap.tbx .gltb-chips span,body[data-report-info] .gltb-wrap.tbx .gltb-chips span b{color:#000!important;background:#fff!important}body[data-report-info] .glra-rpt-brand{border-bottom:2px solid #000!important}body[data-report-info] .glra-rpt-brand .co-info h1,body[data-report-info] .glra-rpt-brand .co-info p{color:#000!important}.gltb-wrap.tbx tr.rpt-rep>td{padding:0!important;border:0!important;height:auto!important;background:#fff!important;font-weight:400!important}.gltb-wrap.tbx tr.rpt-rep .glra-rpt-brand{margin-bottom:4px}
+</style></head><body data-cell-wrap="1" data-report-info="${glTbPdfInfo(d)}">${standalone?glTbBrandHeader()+glTbBody(d):glTbRepeatHead(glTbBody(d),glTbBrandHeader())}${glTbBrandFooter()}${standalone?'':'<script>window.onload=()=>setTimeout(()=>window.print(),300);<\/script>'}</body></html>`;
 }
 function glTbSave(){
   const f=glTbState(),g=id=>document.getElementById(id);
@@ -31580,8 +31617,6 @@ function siSort(key){
   renderSalesInstallments();
 }
 function siResetFilters(){ Object.assign(salesInstallmentFilters,{from:igYearStart(),to:igYearEnd(),customer:[],order:[],status:[],q:""}); salesInstallmentUI.sort="due"; salesInstallmentUI.dir="asc"; siSavePrefs(); go("salesInstallments"); }
-// قسط متأخر متبقي عليه أقل من الحد ده (قروش/كسور) يُعتبر مسدد ولا يظهر مع المتأخر
-const SI_SMALL_BALANCE=500;
 function salesInstallmentBaseRows(){
   const docs=(Array.isArray(state.shipments)?state.shipments:[]).filter(s=>{ try{ return scopeDocOk(s); }catch(e){ return true; } }), orders=Array.isArray(state.saleOrders)?state.saleOrders:[];
   const groups=new Map();
@@ -31634,7 +31669,6 @@ function salesInstallmentBaseRows(){
       const today=new Date(); today.setHours(0,0,0,0);
       const dd=due?new Date(due+"T00:00:00"):null;
       const days=dd&&!Number.isNaN(dd.getTime())?Math.floor((today-dd)/86400000):0;
-      if(remaining>0.004&&remaining<SI_SMALL_BALANCE&&due&&days>0){ waived=remaining; remaining=0; }
       const status=remaining<=0.004?"مسدد":!due?"بدون تاريخ":days>=0?"متأخر":"قادم"; // القسط المستحق اليوم يُحتسب ضمن المتأخر
       out.push({orderId:g.so?.id||g.orderNo,orderNo:g.orderNo,customer:g.customer,date:invoiceDate,due,label:pt.label,installment:pt.no,amount:+pt.amount||0,paid,remaining,waived,lateRemaining:status==="متأخر"?remaining:0,days:status==="متأخر"?days:0,status,total,pays,near:remaining>0.004&&!!due&&days<0&&days>=-7});
     });
@@ -31655,7 +31689,6 @@ function salesInstallmentBaseRows(){
     const today=new Date(); today.setHours(0,0,0,0);
     const dd=due?new Date(due+"T00:00:00"):null;
     const days=dd&&!Number.isNaN(dd.getTime())?Math.floor((today-dd)/86400000):0;
-    if(remaining>0.004&&remaining<SI_SMALL_BALANCE&&due&&days>0){ waived=remaining; remaining=0; }
     const status=remaining<=0.004?"مسدد":!due?"بدون تاريخ":days>=0?"متأخر":"قادم"; // القسط المستحق اليوم يُحتسب ضمن المتأخر
     out.push({orderId:orderNo,orderNo,customer,date:invoiceDate,due,label:"⚖ تسوية مدينة",installment:1,amount,paid,remaining,waived,lateRemaining:status==="متأخر"?remaining:0,days:status==="متأخر"?days:0,status,total:amount,pays:[paid].filter(v=>v>0),near:remaining>0.004&&!!due&&days<0&&days>=-7, isAdjustment:true, adjustmentId:e.id});
   });
@@ -31679,7 +31712,6 @@ function salesInstallmentBaseRows(){
         let remaining=Math.max(0,r.amount-r.paid), waived=0;
         const dd=r.due?new Date(r.due+"T00:00:00"):null;
         const days=dd&&!Number.isNaN(dd.getTime())?Math.floor((t0-dd)/86400000):0;
-        if(remaining>0.004&&remaining<SI_SMALL_BALANCE&&r.due&&days>0){ waived=remaining; remaining=0; }
         const status=remaining<=0.004?"مسدد":!r.due?"بدون تاريخ":days>=0?"متأخر":"قادم";
         r.remaining=remaining; r.waived=waived; r.status=status;
         r.lateRemaining=status==="متأخر"?remaining:0; r.days=status==="متأخر"?days:0;
@@ -31833,7 +31865,7 @@ function renderSalesInstallments(){
     return `<td class="si-num">${v===null?"":(c.k==="diff"&&v<0?"("+M(-v)+")":M(v))}</td>`;
   }).join("")}</tr></tfoot>`:"";
   const tcls=us.hidePays?"sales-inst-table si-no-pays":"sales-inst-table";
-  el.innerHTML=`<div class="sales-inst-table-card"><div class="sales-inst-table-head"><h3>تفاصيل الأقساط</h3><span class="count" title="الصف الأحمر الوردي = متأخر · متبقي أقل من ${SI_SMALL_BALANCE} على قسط متأخر يُعتبر مسدد">${rows.length} قسط مطابق للفلاتر · العملة ${escapeHtml(currency)} · الصف الأحمر الوردي = متأخر · متبقي أقل من ${SI_SMALL_BALANCE} على قسط متأخر يُعتبر مسدد</span></div><div class="sales-inst-table-wrap">${rows.length?`<table class="${tcls}"><thead><tr>${th}</tr></thead><tbody>${body}</tbody>${foot}</table>`:`<div class="sales-inst-empty">لا توجد أقساط مطابقة للفلاتر. تأكد من وجود شروط سداد مسجلة في بيانات حركات المخزن اليومية.</div>`}</div></div>`;
+  el.innerHTML=`<div class="sales-inst-table-card"><div class="sales-inst-table-head"><h3>تفاصيل الأقساط</h3><span class="count" title="الصف الأحمر الوردي = متأخر">${rows.length} قسط مطابق للفلاتر · العملة ${escapeHtml(currency)} · الصف الأحمر الوردي = متأخر</span></div><div class="sales-inst-table-wrap">${rows.length?`<table class="${tcls}"><thead><tr>${th}</tr></thead><tbody>${body}</tbody>${foot}</table>`:`<div class="sales-inst-empty">لا توجد أقساط مطابقة للفلاتر. تأكد من وجود شروط سداد مسجلة في بيانات حركات المخزن اليومية.</div>`}</div></div>`;
 }
 
 // تقرير إجمالي المتأخرات مجمّع لكل عميل — يعتمد على نفس محرك الأقساط والتحصيلات.
@@ -31849,11 +31881,11 @@ function overdueTodayStr(){ const d=new Date(); return d.getFullYear()+"-"+Strin
 function overdueSummaryRows(asOf){
   const balMap=overdueBalanceMap();
   const cut=/^\d{4}-\d{2}-\d{2}$/.test(asOf||"")?asOf:overdueTodayStr(), cd=new Date(cut+"T00:00:00");
-  // كل قسط تاريخ استحقاقه ≤ «حتى تاريخ» وعليه متبقي (القسط اللي استحقاقه في نفس اليوم يُحتسب)، والمتبقي أقل من الحد الصغير بعد الاستحقاق يُعتبر مسدد
+  // كل قسط تاريخ استحقاقه ≤ «حتى تاريخ» وعليه متبقي (القسط اللي استحقاقه في نفس اليوم يُحتسب)
   const late=salesInstallmentBaseRows().filter(r=>r.due&&r.due<=cut&&r.remaining>0.004).map(r=>{
     const dd=new Date(r.due+"T00:00:00"), days=Math.max(0,Math.floor((cd-dd)/86400000));
     return Object.assign({},r,{days});
-  }).filter(r=>!(r.remaining<SI_SMALL_BALANCE&&r.days>0));
+  });
   const map=new Map();
   late.forEach(r=>{const k=r.customer||"بدون اسم";if(!map.has(k))map.set(k,{customer:k,amount:0,days:[],count:0,orders:new Set()});const x=map.get(k);x.amount+=r.remaining;x.days.push(Math.max(1,+r.days||0));x.count++;x.orders.add(String(r.orderNo||""));});
   return [...map.values()].map(x=>({customer:x.customer,amount:x.amount,avg:x.days.length?x.days.reduce((a,b)=>a+b,0)/x.days.length:0,count:x.count,orders:x.orders.size,balance:balMap.get(x.customer)})).sort((a,b)=>b.amount-a.amount);
@@ -31981,7 +32013,7 @@ function overdueCustomerPrint(customer){
   const name=String(customer||"").trim();
   const rows=salesInstallmentBaseRows().filter(r=>String(r.customer||"بدون اسم").trim()===name&&r.due&&r.due<=cut&&r.remaining>0.004)
     .map(r=>Object.assign({},r,{days:Math.max(0,Math.floor((cd-new Date(r.due+"T00:00:00"))/86400000))}))
-    .filter(r=>!(r.remaining<SI_SMALL_BALANCE&&r.days>0))
+    
     .sort((a,b)=>String(a.due).localeCompare(String(b.due))||String(a.orderNo).localeCompare(String(b.orderNo),"ar"));
   if(!rows.length) return toast("لا توجد أقساط متأخرة لهذا العميل","warn");
   const m=v=>(+v||0).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -32013,7 +32045,7 @@ function overdueAllPrint(){
     const name=String(x.customer||"").trim();
     const rows=all.filter(r=>String(r.customer||"بدون اسم").trim()===name&&r.due&&r.due<=cut&&r.remaining>0.004)
       .map(r=>Object.assign({},r,{days:Math.max(0,Math.floor((cd-new Date(r.due+"T00:00:00"))/86400000))}))
-      .filter(r=>!(r.remaining<SI_SMALL_BALANCE&&r.days>0))
+      
       .sort((a,b)=>String(a.due).localeCompare(String(b.due))||String(a.orderNo).localeCompare(String(b.orderNo),"ar"));
     if(!rows.length) return "";
     const tot=rows.reduce((a,r)=>a+(+r.remaining||0),0), totAmt=rows.reduce((a,r)=>a+(+r.amount||0),0), totPaid=rows.reduce((a,r)=>a+(+r.paid||0),0);
@@ -63642,7 +63674,7 @@ function trbRecRows(asOf){
   base.forEach(r=>{
     const due=String(r.due||'').slice(0,10),inv=String(r.date||'').slice(0,10),rem0=(+r.remaining||0)+(+r.waived||0);
     const days=due?trbDayDiff(asOf,due):0;
-    const wv=(rem0>0.004&&rem0<SI_SMALL_BALANCE&&due&&days>0);
+    const wv=false;
     const rem=wv?0:rem0,w=wv?rem0:0;
     const status=rem<=0.004?'مسدد':!due?'بدون تاريخ':days>=0?'متأخر':'قادم';
     const late=status==='متأخر'?rem:0,dl=status==='متأخر'?days:0;
@@ -64149,7 +64181,7 @@ function trbEditor(){
   const hrNote=`<div class="trb-note">رموز المعادلات: ${S.m.map(m=>`<b>${m}</b> ${trbMN(m)}`).join(' — ')}. وللإشارة لأي عمود بالرقم اكتب <b>#رقم</b>. اختر <b>نوع البيانات</b> من الفلاتر: <b>القوة العاملة</b> (سطر لكل موظف: «الموظفون على رأس العمل حتى تاريخ «إلى»» أو المعينون أو المنتهية خدمتهم خلال الفترة)، <b>الإجازات</b> (من حركات الإجازات، افتراضيًا المعتمدة فقط)، <b>الجزاءات والمكافآت</b> (من الحركات المعتمدة)، <b>الرواتب</b> (من كشوف الرواتب المعتمدة / المرحّلة / القديمة المقفولة، والمسودات بتتحسب بس لو اخترتها). التاريخ: تاريخ التعيين / الإنهاء للقوة العاملة، بداية الإجازة، تاريخ الحركة، وشهر الكشف للرواتب. مركز التكلفة من مركز الموظف في كشف الرواتب. قراءة فقط، ما بتغيّر أي بيانات. كل نوع بيانات بيحتاج صلاحيته (بيانات الموظفين / الإجازات / الجزاءات / الرواتب).</div>`;
   const note=src==='hr'?hrNote:(src==='contracts'||src==='conprojects')?conNote:src==='custody'?cusNote:src==='inventory'?invNote:isGl?`<div class="trb-note">رموز المعادلات: <b>M</b> حركة مدين — <b>R</b> حركة دائن — <b>B</b> صافي الحركة — <b>O</b> الرصيد الافتتاحي (قبل بداية الفترة) — <b>E</b> الرصيد الختامي — <b>K</b> عدد القيود. وللإشارة لأي عمود بالرقم اكتب <b>#رقم</b> (مثال: <b>#2/#1</b> = العمود 2 ÷ العمود 1). المعادلة بتتحسب على إجمالي كل صف. "عمود لحساب معيّن" بيجمع حساب (ومعاه فروعه) داخل كل صف، فتقدر تقارن حساب بحساب أو تعمل نسبة حساب لحساب حسب مركز التكلفة أو الشهر. القيود المرحّلة فقط. مفيش بُعد "مشروع" في القيود، فمركز التكلفة هو البُعد المتاح.</div>`
     :src==='payables'?`<div class="trb-note">رموز المعادلات: ${S.m.map(m=>`<b>${m}</b> ${trbMN(m)}`).join(' — ')}. وللإشارة لأي عمود بالرقم اكتب <b>#رقم</b>. <b>تاريخ «إلى» = تاريخ احتساب التأخير</b> (الافتراضي النهارده). المستندات: فواتير التوريد بالأمر (نفس شاشة تسوية فواتير الموردين) وفواتير المشتريات المرحّلة والتسويات الدائنة. فاتورة التوريد مفيش لها تاريخ استحقاق محفوظ، فبيُعتبر تاريخ الفاتورة، وتقدر تضيف «مهلة سداد» بالأيام. «المسدّد» هو المسكَّن على الفاتورة حاليًا. «دفعات مقدمة غير مسكّنة» (V) من نفس شاشة التسوية وبتظهر مع التجميع بالمورد. أعمدة الرصيد (<b>O M R E</b>) من ميزان الموردين (الرصيد دائن +) وبتظهر مع التجميع بالمورد. التجميع بالشهر/اليوم/السنة حسب <b>تاريخ الاستحقاق</b>.</div>`
-    :src==='receivables'?`<div class="trb-note">رموز المعادلات: ${S.m.map(m=>`<b>${m}</b> ${trbMN(m)}`).join(' — ')}. وللإشارة لأي عمود بالرقم اكتب <b>#رقم</b>. <b>تاريخ «إلى» = تاريخ احتساب التأخير</b> (الافتراضي النهارده): القسط اللي استحقاقه في نفس اليوم أو قبله ومتبقي عليه يُحتسب متأخر، والمتبقي أقل من ${SI_SMALL_BALANCE} بعد الاستحقاق يُعتبر مسدد (نفس شاشة الأقساط). «المسدّد» هو الموزَّع على القسط حاليًا (مش بتاريخ). «من» بتستخدم فقط مع «المستحقة خلال الفترة» ومع حركة رصيد العميل. أعمدة الرصيد (<b>O M R E</b> من ميزان العملاء) بتظهر لما يكون التجميع بالعميل. التجميع بالشهر/اليوم/السنة هنا حسب <b>تاريخ الاستحقاق</b>. لو رقم غير موجود جاهز، اكتب معادلة بالرموز دي.</div>`
+    :src==='receivables'?`<div class="trb-note">رموز المعادلات: ${S.m.map(m=>`<b>${m}</b> ${trbMN(m)}`).join(' — ')}. وللإشارة لأي عمود بالرقم اكتب <b>#رقم</b>. <b>تاريخ «إلى» = تاريخ احتساب التأخير</b> (الافتراضي النهارده): القسط اللي استحقاقه في نفس اليوم أو قبله ومتبقي عليه يُحتسب متأخر. «المسدّد» هو الموزَّع على القسط حاليًا (مش بتاريخ). «من» بتستخدم فقط مع «المستحقة خلال الفترة» ومع حركة رصيد العميل. أعمدة الرصيد (<b>O M R E</b> من ميزان العملاء) بتظهر لما يكون التجميع بالعميل. التجميع بالشهر/اليوم/السنة هنا حسب <b>تاريخ الاستحقاق</b>. لو رقم غير موجود جاهز، اكتب معادلة بالرموز دي.</div>`
     :`<div class="trb-note">رموز المعادلات: ${S.m.map(m=>`<b>${m}</b> ${trbMN(m)}`).join(' — ')}. وللإشارة لأي عمود بالرقم اكتب <b>#رقم</b> (مثال: <b>#3/#2</b> = العمود 3 ÷ العمود 2). المعادلة بتتحسب على إجمالي كل صف (مجموع ÷ مجموع). المرتجعات بتتخصم.${S.m.includes('P')?' عمود المحصّل / المدفوع بيظهر لما يكون التجميع بالعميل (مبيعات) أو بالمورد (مشتريات).':''}</div>`;
   return `<div class="trb">${dl}<div class="trb-bar"><b style="color:#fff;font-size:15px">منشئ التقارير</b><span class="sp"></span><button onclick="trmOpen('trb')">📖 دليل الاستخدام</button><button onclick="trbBack()">⟵ رجوع للتقارير</button>${can?`<button class="p" onclick="trbSave()">💾 حفظ${c.dirty?' *':''}</button><button onclick="trbPubTogglePanel()" style="border-color:#047857;color:#047857">✅ ${c.def.pub?'منشور — تعديل النشر':'اعتماد ونشر'}</button>`:''}<button onclick="trbPrint()">🖨 طباعة / PDF</button><button onclick="trbExcel()">⬇ Excel</button></div>${c.def.pub?`<div class="trb-info">✅ معتمد ومنشور في «${trbEsc(trbPubGroupLabel(c.def.pub.grp)||c.def.pub.grp)}» باسم «${trbEsc(c.def.pub.label||c.name)}»</div>`:''}${trbPubPanel()}
   <div class="trb-grid"><label>اسم التقرير<input ${ro} value="${trbEsc(c.name)}" onchange="trbSetName(this.value)"></label>
