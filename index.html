@@ -21985,7 +21985,7 @@ async function postShipment(){
   let _wDrift="";
   try{const _oid=rec.trackingSourceOrderId||(rec.trackingSource&&rec.trackingSource.saleOrderId),_o=_oid&&(state.saleOrders||[]).find(x=>String(x.id)===String(_oid));
     if(_o){const _d=igTrackPolicyWeightDiffs(_o,rec);if(_d.length)_wDrift="\n\n⚠ أوزان التتبع مختلفة عن أوزان البوليصة:\n"+_d.map(d=>`${d.it.diameter||"—"} ${d.it.type||""}: بوليصة ${d.from?d.from.toFixed(3):"—"} — تتبع ${d.to.toFixed(3)}`).join("\n")+"\nالترحيل هيمشي بأوزان البوليصة. للتحديث ارجع للتتبع واضغط «تحديث الأوزان من التتبع».";}}catch(_){}
-  const reviewText=review.status==="unlinked"?`\nتنبيه: البوليصة غير مرتبطة بأمر بيع؛ سيتم الترحيل مع تسجيل ذلك.`:mismatch?`\n\nتنبيه مراجعة: يوجد فرق بين المتبقي في أمر البيع والكمية المعتمدة في البوليصة.\n${review.details.map(x=>`${x.item}: المتبقي ${x.expected.toFixed(3)} ${x.unit} — المعتمد ${x.actual.toFixed(3)} ${x.unit} — الفرق ${x.difference>0?"+":""}${x.difference.toFixed(3)} ${x.unit}`).join("\n")}\n\nسيتم الترحيل مع حفظ نتيجة المراجعة دون تعديل الكميات.`:`\n\nالمطابقة سليمة: الكميات متوافقة مع المتبقي في أمر البيع.`;
+  const reviewText=review.status==="unlinked"?`\nتنبيه: البوليصة غير مرتبطة بأمر بيع؛ سيتم الترحيل مع تسجيل ذلك.`:mismatch?`\n\nتنبيه مراجعة: يوجد فرق بين المتبقي في أمر البيع والكمية المعتمدة في البوليصة.\n${review.details.map(x=>{ const _dia=String(x.item).split("|")[0], _hasU=!!iuDefaultEntry(_dia), _un=(_hasU&&iuDefaultUnitName(_dia))||x.unit, _cv=v=>_hasU?iuBaseQtyToDefault(_dia,v):v, _df=_cv(x.difference); return `${x.item}: المتبقي ${_cv(x.expected).toFixed(3)} ${_un} — المعتمد ${_cv(x.actual).toFixed(3)} ${_un} — الفرق ${_df>0?"+":""}${_df.toFixed(3)} ${_un}`; }).join("\n")}\n\nسيتم الترحيل مع حفظ نتيجة المراجعة دون تعديل الكميات.`:`\n\nالمطابقة سليمة: الكميات متوافقة مع المتبقي في أمر البيع.`;
   if(!await askConfirm(`ترحيل ${SI_MODE?"الفاتورة":"البوليصة"} ${rec.policyNo} (${rec.items.length} صنف) إلى بيانات حركات المخزن اليومية؟${reviewText}${_wDrift}\n\nهل تريد الاستمرار؟`)) return;
   // سعر الشراء صفر مسموح (يُرحَّل بتكلفة صفر).
   // الوارد المخزني مستقل عن وجود عميل أو أمر بيع: كل بوليصة مرحّلة تُدخل البضاعة للمخزن المحدد.
@@ -26109,8 +26109,8 @@ function viewSaleOrderBase(){
       <div class="fld"><label>اسم المورد</label>
         <select class="inp" id="soSupplier" onchange="soDraft.supplier=this.value;soRenderPreview()">${opts(partyNames(state.suppliers),d.supplier,"اختر المورد")}</select>
       </div>
-      <div class="fld"><label>المخزن (للترحيل المحاسبي)</label>
-        <select class="inp" id="soWarehouse" onchange="soDraft.warehouseId=this.value;soStockRefresh()">${whLeafList().map(w=>`<option value="${escapeAttr(String(w.id))}" ${String(d.warehouseId||whDefaultId())===String(w.id)?"selected":""}>${escapeHtml(String(w.code||""))} — ${escapeHtml(w.name||"")}</option>`).join("")}</select>
+      <div class="fld"><label>المخزن (للترحيل المحاسبي) *</label>
+        <select class="inp" id="soWarehouse" onchange="soDraft.warehouseId=this.value;soStockRefresh()"><option value="">— اختر المخزن —</option>${whLeafList().map(w=>`<option value="${escapeAttr(String(w.id))}" ${String(d.warehouseId||"")===String(w.id)?"selected":""}>${escapeHtml(String(w.code||""))} — ${escapeHtml(w.name||"")}</option>`).join("")}</select>
       </div>
       <div class="fld"><label>مندوب المبيعات</label>
         <select class="inp" id="soSalesRep" onchange="soRepPick(this.value)">${soRepOptions(d,"sales")}</select>
@@ -26747,6 +26747,7 @@ function soValidate(){
   if(!soDraft.orderNo || !String(soDraft.orderNo).trim()) return "من فضلك أدخل رقم الأمر";
   if(!soDraft.customer) return "من فضلك اختر العميل";
   if(!soDraft.supplier) return "من فضلك اختر المورد";
+  if(!soDraft.warehouseId) return "برجاء ادخال المخزن";
   { const m=scopeSaveBlock({customer:soDraft.customer,supplier:soDraft.supplier,repCode:soDraft.repCode,repName:soDraft.repName,deptCode:soDraft.deptCode,warehouseId:soDraft.warehouseId,itemNames:(soDraft.items||[]).map(x=>x&&x.diameter)}); if(m) return m; }
   const valid = soDraft.items.filter(it=>it.diameter||it.qty||it.spec||it.type);
   if(valid.length===0) return "من فضلك أضف صنفًا واحدًا على الأقل";
@@ -27513,6 +27514,12 @@ document.addEventListener("change",e=>{ if(currentPage==="saleOrder"&&e.target&&
 /* ================= صفحة أوامر البيع المجمعة (قائمة بكل الأوامر) ================= */
 let soLF={q:"",status:"",from:"",to:"",limit:100};
 function soListStatus(o){ return o.closed?"مقفول":"مفتوح"; }
+function soListApprCells(o){
+  const L={approved:"معتمد",pending:"بانتظار",rejected:"مرفوض"}, cls=v=>v==="approved"?"ok":v==="rejected"?"bad":"warn";
+  let sa="none",ac="none"; try{ sa=soApprStatus(o); ac=sa==="none"?"none":acctStatus(o); }catch(e){}
+  if(sa==="none") return '<td><span class="muted">—</span></td><td><span class="muted">—</span></td>';
+  return `<td><span class="chip ${cls(sa)}">${L[sa]||sa}</span></td><td><span class="chip ${cls(ac)}">${L[ac]||ac}</span></td>`;
+}
 function soListApprTxt(o){
   const L={approved:"معتمد",pending:"بانتظار",rejected:"مرفوض"}, cls=v=>v==="approved"?"ok":v==="rejected"?"bad":"warn";
   let sa="none",ac="none"; try{ sa=soApprStatus(o); ac=sa==="none"?"none":acctStatus(o); }catch(e){}
@@ -27564,16 +27571,16 @@ function renderSaleOrderList(){
   const totAw=rows.reduce((a,o)=>a+_awOf(o).posted,0);
   const _q=o=>(o.items||[]).filter(it=>it.diameter||it.qty).reduce((a,it)=>a+(parseFloat(String(it.qty||"").replace(",","."))||0),0), totQty=rows.reduce((a,o)=>a+_q(o),0);
   { const c=document.getElementById("solCount"), tot=(state.saleOrders||[]).length; if(c) c.textContent=rows.length===tot?tot+" سجل":rows.length+" من "+tot+" سجل"; }
-  el.innerHTML=`<div class="tbl-wrap"><table>
-    <thead><tr><th>رقم الأمر</th><th>التاريخ</th><th>العميل</th><th>المورد</th><th>المندوب</th><th>الأصناف</th><th>الكمية</th><th title="مجموع الوزن الفعلي من بوالص الأمر المرحّلة">الوزن الفعلي</th><th>الاعتماد</th><th>الحالة</th><th></th></tr></thead>
+  el.innerHTML=`<style>#solBody table.sol-tbl:not(#_):not(#__) th,#solBody table.sol-tbl:not(#_):not(#__) td{text-align:center!important;font-weight:700!important}#solBody table.sol-tbl:not(#_):not(#__) td small{font-weight:700!important}</style><div class="tbl-wrap"><table class="sol-tbl">
+    <thead><tr><th>رقم الأمر</th><th>التاريخ</th><th>العميل</th><th>المورد</th><th>المندوب</th><th>الأصناف</th><th>الكمية</th><th title="مجموع الوزن الفعلي من بوالص الأمر المرحّلة">الوزن الفعلي</th><th>اعتماد المبيعات</th><th>اعتماد الحسابات</th><th>الحالة</th><th></th></tr></thead>
     <tbody>${shown.map(o=>{
       const its=(o.items||[]).filter(it=>it.diameter||it.qty), qty=its.reduce((a,it)=>a+(parseFloat(String(it.qty||"").replace(",","."))||0),0);
       return `<tr style="cursor:pointer" onclick="soLoad('${escapeAttr(o.id)}')">
         <td><strong style="color:var(--gold-text)">#${esc(o.orderNo)}</strong></td><td>${esc(o.date||"")}</td>
         <td>${esc(typeof partyWithCode==="function"?partyWithCode("customers",o.customer||""):(o.customer||""))}</td><td>${esc(o.supplier||"—")}</td><td>${esc(o.rep||"—")}</td>
-        <td class="num">${its.length}</td><td class="num">${fmt(qty)}</td><td class="num">${(()=>{const a=_awOf(o);return (a.posted?fmt(a.posted,3):"—")+(a.open?`<br><small style="color:var(--warn)" title="بوالص مفتوحة غير مرحّلة">+${fmt(a.open,3)} مفتوحة</small>`:"");})()}</td><td>${soListApprTxt(o)}</td>
+        <td class="num">${its.length}</td><td class="num">${fmt(qty)}</td><td class="num">${(()=>{const a=_awOf(o);return (a.posted?fmt(a.posted,3):"—")+(a.open?`<br><small style="color:var(--warn)" title="بوالص مفتوحة غير مرحّلة">+${fmt(a.open,3)} مفتوحة</small>`:"");})()}</td>${soListApprCells(o)}
         <td><span class="chip ${o.closed?"warn":"ok"}">${soListStatus(o)}</span></td>
-        <td style="white-space:nowrap"><a href="#" class="sol-link" title="افتح الأمر في شاشة أمر البيع" onclick="event.stopPropagation();soLoad('${escapeAttr(o.id)}');return false">🔗 فتح في أمر البيع</a></td></tr>`;}).join("")}</tbody><tfoot><tr><td colspan="6" style="text-align:left;color:var(--gold-text)">الإجمالي</td><td class="num" style="color:var(--gold-text)">${fmt(totQty)}</td><td class="num" style="color:var(--gold-text)">${fmt(totAw,3)}</td><td colspan="3"></td></tr></tfoot></table></div>
+        <td style="white-space:nowrap"><a href="#" class="sol-link" title="افتح الأمر في شاشة أمر البيع" onclick="event.stopPropagation();soLoad('${escapeAttr(o.id)}');return false">🔗 فتح في أمر البيع</a>${o.closed?"":`<button class="btn ghost sm" style="color:var(--warn);border-color:var(--warn);margin-inline-start:6px" title="إقفال الأمر بدون فتحه" onclick="event.stopPropagation();soCloseFromList(['${escapeAttr(o.id)}']).then(()=>{try{renderSaleOrderList()}catch(e){}});return false">🔒 إقفال</button>`}</td></tr>`;}).join("")}</tbody><tfoot><tr><td colspan="6" style="text-align:left;color:var(--gold-text)">الإجمالي</td><td class="num" style="color:var(--gold-text)">${fmt(totQty)}</td><td class="num" style="color:var(--gold-text)">${fmt(totAw,3)}</td><td colspan="4"></td></tr></tfoot></table></div>
     <div class="muted" style="padding:8px 4px;font-size:12px">عرض ${shown.length} من ${rows.length}${rows.length>shown.length?` <button class="btn ghost sm" onclick="soLF.limit+=100;renderSaleOrderList()">عرض المزيد</button>`:""}</div>`;
 }
 async function soListNew(){
