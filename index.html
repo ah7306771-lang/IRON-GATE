@@ -10842,6 +10842,7 @@ function glRenderImportEntries(){
     <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:14px">
       <button type="button" class="btn ghost" onclick="glImportDownloadTemplate()">⬇ تحميل قالب Excel</button>
       <label class="btn" style="cursor:pointer;margin:0">📂 اختر ملف Excel<input type="file" accept=".xlsx,.xls,.csv" style="display:none" onchange="glImportFileChange(event)"></label>
+      <label class="btn" style="cursor:pointer;margin:0" title="تقرير اليومية العامة بصيغة PDF">📄 استيراد قيد من PDF<input type="file" accept="application/pdf,.pdf" style="display:none" onchange="glImportPdfChange(event)"></label>
       ${S.fileName?`<span style="font-size:12px;color:var(--gold-text);font-weight:700">📄 ${glEsc(S.fileName)}</span>`:""}
       ${S.parsed?`<button type="button" class="btn ghost" onclick="glImportReset()">✕ مسح</button>`:""}
       <div style="margin-inline-start:auto;display:flex;gap:8px">
@@ -10892,6 +10893,85 @@ async function glImportFileChange(ev){
     S.rows=[]; S.parsed=null;
     S.loadError=String(e.message||e);
     toast("❌ فشل تحميل الملف: "+S.loadError,"err");
+  }
+  ev.target.value="";
+  glRender();
+}
+
+/* ===== استيراد قيد من PDF (تقرير اليومية العامة): يقرأ التاريخ ورقم الحساب والمبلغ والبيان فقط، والباقي من دليل الحسابات ===== */
+async function _glLoadPdfJs(){
+  if(window.pdfjsLib) return window.pdfjsLib;
+  await new Promise(function(res,rej){
+    var sc=document.createElement("script");
+    sc.src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
+    sc.onload=res; sc.onerror=function(){ rej(new Error("تعذر تحميل مكتبة قراءة PDF — تأكد من الاتصال بالإنترنت")); };
+    document.head.appendChild(sc);
+  });
+  if(!window.pdfjsLib) throw new Error("مكتبة قراءة PDF لم تعمل");
+  window.pdfjsLib.GlobalWorkerOptions.workerSrc="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+  return window.pdfjsLib;
+}
+function _glPdfBase(s){
+  return String(s||"").normalize("NFKC").replace(/\u0640/g,"").replace(/[\u200e\u200f\u202a-\u202e]/g,"").trim();
+}
+function _glPdfRev(s){
+  if(!/[\u0600-\u06FF]/.test(s)) return s;
+  return s.split("").reverse().join("").replace(/[0-9A-Za-z.,\/:\-]+/g,function(m){ return m.split("").reverse().join(""); });
+}
+async function glPdfExtractRows(buf){
+  var lib=await _glLoadPdfJs();
+  var pdf=await lib.getDocument({data:new Uint8Array(buf)}).promise;
+  var date="", entryNo="", lines=[];
+  for(var p=1;p<=pdf.numPages;p++){
+    var page=await pdf.getPage(p), vp=page.getViewport({scale:1}), W=vp.width, H=vp.height;
+    var tc=await page.getTextContent();
+    var items=tc.items.map(function(it){ return {t:_glPdfBase(it.str),x:it.transform[4],xe:it.transform[4]+(it.width||0),y:H-it.transform[5]}; }).filter(function(i){ return i.t; });
+    // بعض ملفات Oracle بتطلع العربي معكوس الحروف (ترتيب بصري): بنكتشف ده من كلمتي «مدين/دائن» ونعدّل عليه
+    var rev=items.some(function(i){ return i.t==="نيدم"||i.t==="نئاد"; });
+    if(rev) items.forEach(function(i){ i.t=_glPdfRev(i.t); });
+    items.forEach(function(i){ i.cx=(i.x+i.xe)/2; });
+    if(p===1){
+      var hd=items.filter(function(i){ return i.y>55 && i.y<115; });
+      var ds=hd.filter(function(i){ return /^\d{4}\/\d{1,2}\/\d{1,2}$/.test(i.t); }).sort(function(a,b){ return b.cx-a.cx; });
+      if(ds.length){ var m=ds[0].t.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/); date=m[1]+"-"+String(m[2]).padStart(2,"0")+"-"+String(m[3]).padStart(2,"0"); }
+      var ns=hd.filter(function(i){ return /^\d{4,}$/.test(i.t) && i.cx>W*0.7; }).sort(function(a,b){ return b.t.length-a.t.length||b.cx-a.cx; });
+      if(ns.length) entryNo=ns[0].t;
+    }
+    var heads=items.filter(function(i){ return i.y>115 && i.y<150 && (i.t==="مدين"||i.t==="دائن"); });
+    var accs=items.filter(function(i){ return i.y>=150 && /^\d{5,}$/.test(i.t) && i.cx>W*0.8; }).sort(function(a,b){ return a.y-b.y; });
+    accs.forEach(function(a,k){
+      var yEnd=k+1<accs.length?accs[k+1].y-9:H;
+      var tot=items.filter(function(i){ return i.y>a.y && /جمال/.test(i.t); }).sort(function(x,y){ return x.y-y.y; })[0];
+      if(tot && tot.y-9<yEnd) yEnd=tot.y-9;
+      var amts=items.filter(function(i){ return Math.abs(i.y-a.y)<5 && /^[\d,]+\.\d{1,3}$/.test(i.t) && i.cx<W*0.6; }).sort(function(x,y){ return x.cx-y.cx; });
+      var debit=0, credit=0;
+      if(amts.length && heads.length){
+        var am=amts[0], best=null;
+        heads.forEach(function(h){ if(!best||Math.abs(h.cx-am.cx)<Math.abs(best.cx-am.cx)) best=h; });
+        var v=parseFloat(am.t.replace(/,/g,""))||0;
+        if(best.t==="مدين") debit=v; else credit=v;
+      }
+      var dz=items.filter(function(i){ return i.y>a.y+9 && i.y<yEnd && i.cx>W*0.45 && !/^[\d,]+\.\d+$/.test(i.t); });
+      dz.sort(function(x,y){ return (Math.abs(x.y-y.y)<4? 0 : x.y-y.y) || y.cx-x.cx; });
+      var desc=dz.map(function(i){ return i.t; }).join(" ").replace(/\s+/g," ").trim();
+      lines.push({acc:a.t,debit:debit,credit:credit,desc:desc});
+    });
+  }
+  if(!lines.length) throw new Error("ما لقيناش سطور قيد في الـ PDF — اتأكد إنه تقرير اليومية العامة (فيه رقم الحساب والمدين والدائن)");
+  return lines.map(function(l){ return {"التاريخ":date,"رقم القيد":entryNo,"الحساب":l.acc,"مدين":l.debit||"","دائن":l.credit||"","شرح":l.desc}; });
+}
+async function glImportPdfChange(ev){
+  var f=ev.target.files && ev.target.files[0]; if(!f) return;
+  var S=window.glImportState; S.fileName=f.name; S.loadError="";
+  try{
+    toast("جارٍ قراءة ملف PDF…","ok");
+    var rows=await glPdfExtractRows(await f.arrayBuffer());
+    S.rows=rows; S.parsed=glImportParse(rows);
+    if(!S.parsed.entries.length) toast("الملف اتقرأ بس ما لقيناش أي سطور قيد","err");
+    else toast("✓ اتقرأ "+S.parsed.entries.length+" قيد / "+S.parsed.totalLines+" سطر من الـ PDF — "+S.parsed.okN+" سليم، "+S.parsed.badN+" فيه أخطاء","ok");
+  }catch(e){
+    S.rows=[]; S.parsed=null; S.loadError=String(e.message||e);
+    toast("❌ فشل قراءة الـ PDF: "+S.loadError,"err");
   }
   ev.target.value="";
   glRender();
