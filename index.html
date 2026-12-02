@@ -21904,6 +21904,8 @@ async function pushEnable(){
       auth:     raw.keys.auth,
       user_agent: navigator.userAgent.slice(0,255)
     };
+    // (v25) الجهاز يتبع الشركة اللي اتفعّل منها — مش '*': عشان الإرسال يفرّق بين الشركات
+    if(CUR_CO&&CUR_CO!=='*') row.company_id=CUR_CO;
     const r = await sb.from("push_subscriptions").upsert(row,{onConflict:"endpoint"});
     if(r.error) throw r.error;
     _pushStatus("✅ تم تفعيل الإشعارات على هذا الجهاز! هيوصلك إشعار لو فيه شيكات مستحقة أو أمر بيع بانتظار اعتمادك.","ok");
@@ -21962,7 +21964,10 @@ async function _vapidJwt(aud){
 async function igPushSendToTable(table){
   try{
     if(typeof sb==='undefined'||!sb.from) return 0;
-    var r=await sb.from(table).select('endpoint');
+    // (v25) إشعار الاعتماد يوصل لأجهزة نفس الشركة بس — مش كل الأجهزة المسجلة
+    var _q=sb.from(table).select('endpoint');
+    if(typeof CUR_CO!=='undefined'&&CUR_CO&&CUR_CO!=='*') _q=_q.or('company_id.eq.'+CUR_CO+',company_id.is.null');
+    var r=await _q;
     if(r.error||!r.data||!r.data.length) return 0;
     var sent=0;
     for(var i=0;i<r.data.length;i++){
@@ -62145,7 +62150,10 @@ function igOpsPushBtn(){
 }
 async function igOpsPushRegister(sub){
   const raw=sub.toJSON();
-  const r=await sb.from(IG_OPS_PUSH_TABLE).upsert({endpoint:raw.endpoint,p256dh:raw.keys.p256dh,auth:raw.keys.auth,user_agent:navigator.userAgent.slice(0,255)},{onConflict:"endpoint"});
+  const _row={endpoint:raw.endpoint,p256dh:raw.keys.p256dh,auth:raw.keys.auth,user_agent:navigator.userAgent.slice(0,255)};
+  // (v25) الجهاز يتبع الشركة اللي اتفعّل منها — مش '*'
+  if(typeof CUR_CO!=='undefined'&&CUR_CO&&CUR_CO!=='*') _row.company_id=CUR_CO;
+  const r=await sb.from(IG_OPS_PUSH_TABLE).upsert(_row,{onConflict:"endpoint"});
   if(r.error) throw r.error;
   igOpsPushSynced=raw.endpoint;
 }
