@@ -21344,7 +21344,7 @@ function viewSettings(){
         <div class="head" style="background:linear-gradient(135deg,#dbeafe,#bfdbfe)"><h3>🔔 إشعارات الموبايل (Push Notifications)</h3></div>
         <div class="body">
           <p style="color:#6b7280;font-size:13px;line-height:1.8;margin:0 0 12px">
-            خلّي السيرفر يبعتلك إشعار على موبايلك/متصفحك لما يكون فيه شيكات مستحقة النهاردة أو متأخرة. التفعيل بيبقى <b>لكل جهاز لوحده</b>.
+            خلّي السيرفر يبعتلك إشعار على موبايلك/متصفحك لما يكون فيه شيكات مستحقة أو أمر بيع جديد بانتظار اعتمادك. التفعيل بيبقى <b>لكل جهاز لوحده</b>.
           </p>
           <div id="pushStatus" style="min-height:22px;font-size:13px;color:#1e40af;margin-bottom:10px;line-height:1.7"></div>
           <div style="display:flex;gap:10px;flex-wrap:wrap" id="pushActions">
@@ -21847,7 +21847,9 @@ async function fullBackupImport(ev){
 // 🔔 Push Notifications — تسجيل جهاز الأدمن لاستقبال إشعارات الشيكات
 // ============================================================
 // ⚠ ضع الـVAPID public key هنا بعد توليدها بـ: npx web-push generate-vapid-keys
-const VAPID_PUBLIC_KEY = "BLEbgP44PsQn3SxxvDlB0TlfL9fhshL6m1v_oKiPgDt7P-lKb-KfEKw1JYB4siXi4LTnIZkoZZH13uNrL4wYUXA";
+// (v24) زوج مفاتيح VAPID جديد — المفتاح الخاص القديم مش موجود في أي مكان (لا في الملف ولا في ملفات الشغل)، فمن غير زوج جديد مستحيل نبعت أي Push. كل الاشتراكات القديمة بالمفتاح القديم باظت ولازم التفعيل يتجدد من الزرار. ملحوظة أمنية: الخاص هنا في الملف زي الـ anon key بتاع Supabase — أي حد معاه الملف يقدر يبعت Push للأجهزة المشتركة.
+const VAPID_PUBLIC_KEY = "BP2Zay-29qRGmdBKWGk_PPW9N6aNxGbCoFhxTbR3fJc8rffOXlYvE0N5o73fu-xxzWpPwe33nyMKcPCgGGeKXJg";
+const VAPID_PRIVATE_JWK = {kty:"EC",crv:"P-256",x:"_ZlrL7b2pEaZ0EpYaT889b03po3EZsKgWHFNtHd8lzw",y:"rffOXlYvE0N5o73fu-xxzWpPwe33nyMKcPCgGGeKXJg",d:"TRneWi7faSh3hNvMHtfr7gUpcVBWHpmTG6lU7J-BQC8"};
 
 function _pushSupported(){ return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window; }
 function _urlB64ToU8(base64){
@@ -21904,7 +21906,7 @@ async function pushEnable(){
     };
     const r = await sb.from("push_subscriptions").upsert(row,{onConflict:"endpoint"});
     if(r.error) throw r.error;
-    _pushStatus("✅ تم تفعيل الإشعارات على هذا الجهاز! هيوصلك إشعار يومياً لو فيه شيكات مستحقة.","ok");
+    _pushStatus("✅ تم تفعيل الإشعارات على هذا الجهاز! هيوصلك إشعار لو فيه شيكات مستحقة أو أمر بيع بانتظار اعتمادك.","ok");
     _pushUpdateButtons(true);
     audit("push_enable","تفعيل Push Notifications");
   }catch(e){ _pushStatus("❌ فشل: "+(e.message||e),"err"); console.error("pushEnable",e); }
@@ -21940,6 +21942,44 @@ async function pushTest(){
     });
     _pushStatus("✅ تم إرسال الإشعار التجريبي! شوف شريط الإشعارات.","ok");
   }catch(e){ _pushStatus("❌ فشل: "+(e.message||e),"err"); }
+}
+
+// (v24) إرسال Push فعلي — VAPID JWT بتوقيع WebCrypto، وبدون محتوى (payload-less): السيرفس ووركر بيعرض رسالة عامة والتفاصيل في البرنامج
+function _b64uEnc(buf){
+  var s=''; var b=new Uint8Array(buf);
+  for(var i=0;i<b.length;i++) s+=String.fromCharCode(b[i]);
+  return btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+}
+async function _vapidJwt(aud){
+  var enc=new TextEncoder();
+  var head=_b64uEnc(enc.encode(JSON.stringify({typ:'JWT',alg:'ES256'})));
+  var exp=Math.floor(Date.now()/1000)+3600;
+  var pay=_b64uEnc(enc.encode(JSON.stringify({aud:aud,exp:exp,sub:'mailto:admin@irongate'})));
+  var key=await crypto.subtle.importKey('jwk',VAPID_PRIVATE_JWK,{name:'ECDSA',namedCurve:'P-256'},false,['sign']);
+  var sig=await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},key,enc.encode(head+'.'+pay));
+  return head+'.'+pay+'.'+_b64uEnc(sig);
+}
+async function igPushSendToTable(table){
+  try{
+    if(typeof sb==='undefined'||!sb.from) return 0;
+    var r=await sb.from(table).select('endpoint');
+    if(r.error||!r.data||!r.data.length) return 0;
+    var sent=0;
+    for(var i=0;i<r.data.length;i++){
+      var ep=r.data[i].endpoint; if(!ep) continue;
+      try{
+        var aud=new URL(ep).origin;
+        var jwt=await _vapidJwt(aud);
+        var res=await fetch(ep,{method:'POST',headers:{'Authorization':'vapid t='+jwt+',k='+VAPID_PUBLIC_KEY,'TTL':'86400','Urgency':'high'}});
+        if(res.status===201||res.status===200||res.status===204){ sent++; }
+        else if(res.status===404||res.status===410){ try{ await sb.from(table).delete().eq('endpoint',ep); }catch(e){} }
+      }catch(e){}
+    }
+    return sent;
+  }catch(e){ return 0; }
+}
+async function igPushSendApproval(rec,total){
+  try{ await igPushSendToTable('push_subscriptions'); }catch(e){}
 }
 
 // ---------- Modal ----------
@@ -27801,9 +27841,34 @@ function soApprOnSave(rec){
   if(!soApprCfg().enabled) return;
   const u=curU(), old=soLoadedId?(state.saleOrders||[]).find(x=>x.id===soLoadedId):null, base=old&&old.appr;
   const ent=(act,note)=>({act,by:u?u.no:'',name:u?u.name:'',at:new Date().toISOString(),note});
-  if(!base){ delete rec.acct; rec.appr={status:'pending',level:0,log:[ent('submit',old?'تعديل أمر قديم — أُرسل للاعتماد':'إنشاء — أُرسل للاعتماد')]}; return; }
+  if(!base){ rec._apprNotify=true; delete rec.acct; rec.appr={status:'pending',level:0,log:[ent('submit',old?'تعديل أمر قديم — أُرسل للاعتماد':'إنشاء — أُرسل للاعتماد')]}; return; }
   rec.appr=JSON.parse(JSON.stringify(base));
-  if(base.status!=='pending'||base.level>0){ delete rec.acct; rec.appr.status='pending'; rec.appr.level=0; rec.appr.log.push(ent('reset',base.status==='approved'?'تعديل بعد الاعتماد — أُعيد للاعتماد':'أُعيد للاعتماد بعد التعديل')); }
+  if(base.status!=='pending'||base.level>0){ rec._apprNotify=true; delete rec.acct; rec.appr.status='pending'; rec.appr.level=0; rec.appr.log.push(ent('reset',base.status==='approved'?'تعديل بعد الاعتماد — أُعيد للاعتماد':'أُعيد للاعتماد بعد التعديل')); }
+}
+// (v23) إشعار عند إرسال أمر بيع للاعتماد — سجل على السيرفر فقط (التيليجرام اتشال بقرار المستخدم). fire-and-forget: لا يوقف الحفظ أبدًا
+function igSoApprTotal(rec){
+  try{
+    var t=0, ok=false;
+    (rec.items||[]).forEach(function(it){
+      var q=Number(it.qty)||0, pr=Number(it.unitPrice ?? it.sellPrice ?? it.price ?? it.unit_price ?? 0)||0;
+      if(q>0&&pr>0){ t+=q*pr; ok=true; }
+    });
+    return ok?Math.round(t*100)/100:null;
+  }catch(e){ return null; }
+}
+async function igSoApprNotify(rec){
+  try{
+    if(!rec||!rec.appr||rec.appr.status!=='pending') return;
+    var total=igSoApprTotal(rec);
+    var u=null; try{ u=curU(); }catch(e){}
+    var label='أمر بيع '+(rec.orderNo||'')+' — '+(rec.customer||'');
+    try{
+      if(typeof sb!=='undefined'&&sb.from&&typeof CUR_CO!=='undefined'&&CUR_CO&&CUR_CO!=='*'){
+        await sb.from('alert_events').insert({company_code:CUR_CO,rule_key:'approvals_pending',source_table:'sale_orders',source_id:String(rec.id),source_label:label,severity:'warn',title_ar:'أمر بيع جديد بانتظار الاعتماد: '+(rec.orderNo||''),amount:(total==null?null:total)});
+      }
+    }catch(e){}
+    try{ await igPushSendApproval(rec,total); }catch(e){}
+  }catch(e){}
 }
 async function soApprove(id){
   const o=(state.saleOrders||[]).find(x=>x.id===id);
@@ -29075,6 +29140,7 @@ function soSave(){
   if(!rec.terms){ const tf=termsFromOrder(rec.orderNo); if(!termsBlank(tf)&&tf.cashPct!=="") rec.terms={cashPct:+tf.cashPct,installments:parseInt(tf.installments,10)||0,periodDays:+tf.periodDays||0}; }
   rec.savedAt = new Date().toISOString();
   soApprOnSave(rec);
+  const _notifyAppr=!!rec._apprNotify; delete rec._apprNotify;
   if(soApprCfg().enabled&&rec.appr&&rec.appr.status!=='approved') delete rec.acct;
   if(!rec.createdBy){ const _cu=curU(); if(_cu) rec.createdBy=String(_cu.no); }   // مالك الأمر (لداشبورد البائع)
   if(soLoadedId){
@@ -29091,7 +29157,7 @@ function soSave(){
     if(isApproved) igTrackAutoAdvanceOnApproval(rec, curU());
   }catch(_){}
   igRepCascade(rec);
-  soDraft._termsEdited=false; soDraft.date=rec.date; saveState(); soStatus("تم الحفظ ✓"); if(typeof igSoReset==="function") igSoReset(); go("saleOrder");
+  soDraft._termsEdited=false; soDraft.date=rec.date; saveState(); if(_notifyAppr) igSoApprNotify(rec); soStatus("تم الحفظ ✓"); if(typeof igSoReset==="function") igSoReset(); go("saleOrder");
 }
 async function soDelete(){
   if(!soLoadedId) return;
@@ -39580,6 +39646,7 @@ async function tgCfgTest(){
 if('serviceWorker' in navigator){
   window.addEventListener('load', function(){
     navigator.serviceWorker.register('sw.js').then(function(reg){
+      try{ navigator.serviceWorker.ready.then(function(r){ try{ if(r.active) r.active.postMessage({type:'IG_APP_URL', url: location.href}); }catch(_){} }); }catch(_){}
       try{ reg.update(); }catch(_){}
       setInterval(function(){ try{ reg.update(); }catch(_){} }, 60000);
       window.addEventListener('focus', function(){ try{ reg.update(); }catch(_){} });
