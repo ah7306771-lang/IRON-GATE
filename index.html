@@ -18660,7 +18660,7 @@ function renderTB(){
   const el=document.getElementById('tbResults'); if(!el) return;
   const customer=kind==='clientTB', f=tbFilters[kind], data=tbCompute(kind), cur=state.settings.currency||'ج.م';
   const title=customer?'ميزان مراجعة العملاء':'ميزان مراجعة الموردين';
-  el.innerHTML=`<div class="tbx-card"><div class="igr-hdr"><div class="hmain"> <div class="hl"><div class="emoji">⚖</div><div><h1>${title}</h1><div class="en">PARTY TRIAL BALANCE</div></div></div> <div class="hr"><div class="mi"><span>من</span><b>${escapeHtml(f.from||'—')}</b></div><div class="mi"><span>إلى</span><b>${escapeHtml(f.to||'—')}</b></div><div class="mi"><span>${customer?'العملاء':'الموردون'}</span><b>${data.rows.length}</b></div><div class="mi"><span>الفرق ${tbDiffLabel(data.tot)}</span><b>${tbMoney(Math.abs(data.tot.diff))}</b></div><div class="mi"><span>العملة</span><b>${escapeHtml(cur)}</b></div><div class="co">${escapeHtml(glCurrentCompanyName())}</div></div></div><div class="hscope"><span class="fl">نطاق التقرير</span><span class="fchip">${f.hideZero?'بدون الأرصدة الصفرية':'مع الأرصدة الصفرية'}</span><span class="fchip">${customer?'العميل':'المورد'}: ${escapeHtml(f.partyFrom||'الكل')} ← ${escapeHtml(f.partyTo||'الكل')}</span></div></div>
+  el.innerHTML=`<div class="tbx-card"><div class="igr-hdr"><div class="hmain"> <div class="hl"><div class="emoji">⚖</div><div><h1>${title}</h1><div class="en">PARTY TRIAL BALANCE</div></div></div> <div class="hr"><div class="mi"><span>من</span><b>${escapeHtml(f.from||'—')}</b></div><div class="mi"><span>إلى</span><b>${escapeHtml(f.to||'—')}</b></div><div class="mi"><span>${customer?'العملاء':'الموردون'}</span><b>${data.rows.length}</b></div><div class="mi mi-diff"><span>الفرق ${tbDiffLabel(data.tot)}</span><b>${tbMoney(Math.abs(data.tot.diff))}</b></div><div class="mi"><span>العملة</span><b>${escapeHtml(cur)}</b></div><div class="co">${escapeHtml(glCurrentCompanyName())}</div></div></div><div class="hscope"><span class="fl">نطاق التقرير</span><span class="fchip">${f.hideZero?'بدون الأرصدة الصفرية':'مع الأرصدة الصفرية'}</span><span class="fchip">${customer?'العميل':'المورد'}: ${escapeHtml(f.partyFrom||'الكل')} ← ${escapeHtml(f.partyTo||'الكل')}</span></div></div>
     <div class="tbx-wrap">${tbTableHtml(kind,data,{click:true})}</div>
     <div class="tbx-note">${data.rows.length} ${customer?'عميل':'مورد'} · العملة: ${escapeHtml(cur)} · ${customer?'رصيد العميل المدين = مستحق لنا':'رصيد المورد الدائن = مستحق له'} · الفرق = إجمالي مدين آخر المدة − إجمالي دائن آخر المدة</div></div>`;
 }
@@ -20904,11 +20904,28 @@ async function mdAccToggle(id){
   const wasOpen=!pop.hidden; mdAccCloseAll(); if(wasOpen) return;
   if(!await mdAccEnsure()) return;
   const r=document.getElementById(id+'_code').closest('.md-acc-row').getBoundingClientRect();
-  const w=Math.min(560,window.innerWidth-24), right=Math.max(12,window.innerWidth-r.right-(w>r.width?0:0));
-  const top=Math.max(8,Math.min(window.innerHeight-340,r.bottom+4));
-  pop.style.top=top+'px'; pop.style.right=Math.min(right,Math.max(12,window.innerWidth-w-12))+'px'; pop.style.width=w+'px';
+  const vh=window.innerHeight, vw=window.innerWidth;
+  const w=Math.min(560,vw-24), right=Math.max(12,vw-r.right);
+  pop.style.width=w+'px'; pop.style.right=Math.min(right,Math.max(12,vw-w-12))+'px';
   pop.hidden=false;
   const q=document.getElementById(id+'_q'); q.value=''; mdAccFilter(id); q.focus();
+  /* v19: القائمة تفتح تحت الحقل، ولو المساحة مش كفاية تفتح فوقه، وارتفاعها محدود بالشاشة فمش بتتقطع */
+  try{
+    const res=document.getElementById(id+'_res');
+    const chrome=Math.max(0,pop.offsetHeight-(res?res.offsetHeight:0));
+    const below=r.bottom+4, above=r.top-4;
+    const spaceBelow=vh-below-10, spaceAbove=above-10;
+    /* يفضل يفتح تحت الحقل (جنب السطر اللي بيتعدل) ولو المساحة أقل من 200px يفتح فوقه */
+    const down=spaceBelow>=200||spaceBelow>=spaceAbove;
+    const room=down?spaceBelow:spaceAbove;
+    let resH=Math.max(140,Math.min(300,room-chrome));
+    if(res) res.style.maxHeight=resH+'px';
+    const h=chrome+resH;
+    let top=down?below:(above-h);
+    top=Math.max(8,Math.min(top,vh-h-8));
+    pop.style.top=top+'px';
+    if(res) res.style.maxHeight=Math.max(120,Math.min(resH,(vh-top-chrome-12)))+'px';
+  }catch(_){ pop.style.top=Math.max(8,r.bottom+4)+'px'; }
 }
 function mdAccFilter(id){
   const q=String(document.getElementById(id+'_q').value||'').trim().toLowerCase(), list=document.getElementById(id+'_res');
@@ -27670,6 +27687,14 @@ function supStkBarHtml(){
   if(_slot){ _slot.innerHTML=_h; return ""; }
   return _h;
 }
+// حالة الترحيل المحاسبي لأمر البيع: أخضر = مشتريات ومبيعات، أحمر = لا شيء، لون ثالث = جزئي
+function supPostPillHtml(g){
+  const p=g.postingStatus||"unposted", no=String(g.orderNo||"");
+  const b=!!(window.supPostMap||{})[no+"|purchase"], sa=!!(window.supPostMap||{})[no+"|sales"];
+  if(p==="posted") return `<span class="sup-post-pill ok" title="مرحّل محاسبيًا — المشتريات والمبيعات">✓</span>`;
+  if(p==="partial") return `<span class="sup-post-pill mid" title="مرحّل جزئيًا — ${b?"المشتريات مرحّلة والمبيعات لأ":"المبيعات مرحّلة والمشتريات لأ"}">◐</span>`;
+  return `<span class="sup-post-pill bad" title="غير مرحّل — لا مشتريات ولا مبيعات"><i></i></span>`;
+}
 function supStockQuick(v){
   const cur=igMsNormArr(supFilter.groupStock).map(String);
   supFilter.groupStock=(!v||(cur.length===1&&cur[0]===v))?[]:[v];
@@ -27822,7 +27847,7 @@ function renderSupplyGrouped(L){
       :g.stockStatus==="unsettled"?`<span class="sup-stk bad" title="مفيش وارد/منصرف مسجّل للأمر ده — سوّيه من المخزون ← تقارير المخزون">✗ غير مسوّى</span>`
       :`<span class="muted">${g.stockStatus==="loading"?"…":"—"}</span>`;
     const _open=!!(window._supOpenDet&&window._supOpenDet.has(String(g.key)));
-    const _cols=13+(SB?1:0)+(SS?7:0)+2+supPaymentHeaders(maxSchedule).length;
+    const _cols=13+(SB?1:0)+(SS?7:0)+3+supPaymentHeaders(maxSchedule).length;
     return `<tr class="stk-${g.stockStatus}">
       <td class="sup-ord-td" onclick="supToggleDet('${escapeAttr(String(g.key))}')" title="اضغط لعرض بوالص الأمر وحالة تسوية كل واحدة"><span class="sup-det-arr">${_open?"▾":"▸"}</span> ${orderCell}</td>
       <td>${stk}${(g.stockStatus==="partial"||g.stockStatus==="unsettled")&&can("inventory","post")?`<button type="button" class="sup-stk-btn" title="تسوية الأمر مخزنيًا (إضافة الوارد والمنصرف الناقص لكل بوالص الأمر)" onclick="supSettleOrder('${escapeAttr(String(g.key))}')" aria-label="تسوية الأمر">⚖</button>`:""}</td>
@@ -27834,12 +27859,13 @@ function renderSupplyGrouped(L){
       <td class="num"><bdi dir="ltr">${escapeHtml(String(g.stockAccountCode||"—"))}</bdi></td>
       <td class="num">${fmt(totals.sq,3)}</td><td class="num"><strong>${fmt(totals.w,3)}</strong></td>
       <td>${g.unitNames.length===1?escapeHtml(g.unitNames[0]):g.unitNames.length>1?`<span style="color:#dc2626;font-weight:800" title="وحدات مختلفة على البوالص: ${escapeAttr(g.unitNames.join(' / '))}">—</span>`:'<span class="muted">—</span>'}</td>
-      ${SB?`<td class="num">${fmt(totals.buy)}</td>`:""}
-      ${SS?`<td class="num">${fmt(totals.sub)}</td><td class="num">${fmt(totals.tax)}</td><td class="num">${fmt(totals.dis)}</td><td class="num"><strong style="color:var(--gold-text)">${fmt(totals.total)}</strong></td><td class="num">${fmt(g.customerPaid)}</td><td class="num"><strong style="color:${g.remaining>0.005?'#b91c1c':'#166534'}">${fmt(g.remaining)}</strong></td><td>${g.collectionStatus==="collected"?'<span class="chip" style="background:#dcfce7;color:#166534">محصّل</span>':g.collectionStatus==="partial"?'<span class="chip" style="background:#fef3c7;color:#92400e">جزئي</span>':'<span class="chip" style="background:#fee2e2;color:#991b1b">لم يُحصّل</span>'}</td>`:""}
+      ${SB?`<td class="num sup-money">${fmt(totals.buy)}</td>`:""}
+      ${SS?`<td class="num sup-money">${fmt(totals.sub)}</td><td class="num sup-money">${fmt(totals.tax)}</td><td class="num sup-money">${fmt(totals.dis)}</td><td class="num sup-money"><strong style="color:var(--gold-text)">${fmt(totals.total)}</strong></td><td class="num sup-money">${fmt(g.customerPaid)}</td><td class="num sup-money"><strong style="color:${g.remaining>0.005?'#b91c1c':'#166534'}">${fmt(g.remaining)}</strong></td><td>${g.collectionStatus==="collected"?'<span class="chip" style="background:#dcfce7;color:#166534">محصّل</span>':g.collectionStatus==="partial"?'<span class="chip" style="background:#fef3c7;color:#92400e">جزئي</span>':'<span class="chip" style="background:#fee2e2;color:#991b1b">لم يُحصّل</span>'}</td>`:""}
+      <td class="sup-post-td">${supPostPillHtml(g)}</td>
       <td>${g.so?.closed?'<span class="chip warn">مقفول</span>':'—'}</td>
       <td class="sup-act-td"><div class="td-actions" style="flex-wrap:nowrap;min-width:max-content">
         ${supNoteBtn(supJoinNotes(supOrderPayNote(orderNo!=="—"?orderNo:"",g.payment&&g.payment.cashPct!=null?{cashPct:g.payment.cashPct,installments:parseInt(g.payment.installmentsText)||0,periodDays:parseInt(g.payment.periodDaysText)||0}:null),[...g.policies.values()],g.policies.size>1))}
-        ${orderNo!=="—"&&can("supply","post")&&(!window.supPostMap[orderNo+"|purchase"]||!window.supPostMap[orderNo+"|sales"])?`<button class="icon-btn sup-post-action" type="button" title="ترحيل المشتريات والمبيعات معًا مرة واحدة" aria-label="ترحيل المشتريات والمبيعات معًا" onclick="supPostBoth('${escapeAttr(String(g.key))}')">📥📤 ترحيل الكل</button>`:""}
+        ${orderNo!=="—"&&can("supply","post")&&(!window.supPostMap[orderNo+"|purchase"]||!window.supPostMap[orderNo+"|sales"])?`<button class="icon-btn sup-post-action" type="button" title="ترحيل المشتريات والمبيعات معًا مرة واحدة" aria-label="ترحيل المشتريات والمبيعات معًا" onclick="supPostBoth('${escapeAttr(String(g.key))}')">📥 📤 ترحيل الكل</button>`:""}
         ${orderNo!=="—"&&can("supply","post")&&(window.supPostMap[orderNo+"|purchase"]||window.supPostMap[orderNo+"|sales"])?`<button class="icon-btn" type="button" style="color:#b91c1c;border-color:#dc2626" title="إلغاء ترحيل المشتريات والمبيعات معًا مرة واحدة" aria-label="إلغاء ترحيل المشتريات والمبيعات معًا" onclick="supUnpostBoth('${escapeAttr(String(g.key))}')">↶ إلغاء الكل</button>`:""}
         ${window.supPostMap[orderNo+"|purchase"]?`<button class="sup-post-state" type="button" title="اضغط لعرض وطباعة قيد المشتريات" onclick="supPrintPostedEntry('${escapeAttr(String(orderNo))}','purchase')">🖨 مُرحّل مشتريات ✓</button><button class="icon-btn" type="button" title="إلغاء ترحيل المشتريات فقط" aria-label="إلغاء ترحيل المشتريات" onclick="supPostAccounts('${escapeAttr(String(g.key))}','purchase')">↶</button>`:""}
         ${window.supPostMap[orderNo+"|sales"]?`<button class="sup-post-state sales" type="button" title="اضغط لعرض وطباعة قيد المبيعات" onclick="supPrintPostedEntry('${escapeAttr(String(orderNo))}','sales')">🖨 مُرحّل مبيعات ✓</button><button class="icon-btn" type="button" title="إلغاء ترحيل المبيعات فقط" aria-label="إلغاء ترحيل المبيعات" onclick="supPostAccounts('${escapeAttr(String(g.key))}','sales')">↶</button>`:""}
@@ -27866,7 +27892,7 @@ function renderSupplyGrouped(L){
   const termsHidden=localStorage.getItem("ig_supply_terms_hidden")==="1";
   return supStkBarHtml()+`<div class="tbl-wrap sup-grouped-wrap${termsHidden?" is-terms-hidden":""}"><table data-rs-key="supply-grouped"><thead><tr>
     ${["order|أمر البيع","stock|التسوية المخزنية","pol|عدد البوالص","date|التاريخ","supplier|المورد","customer|العميل","company|الشركة","site|الموقع","warehouse|المخزن","stockAccount|حساب المخزون","qty|إجمالي كمية التوريد","weight|إجمالي الوزن الفعلي","unit|الوحدة"].map(x=>supTh(x.split("|")[0],x.split("|")[1],"grouped")).join("")}
-    ${SB?supTh("buy","إجمالي الشراء","grouped"):""}${SS?supTh("sub","إجمالي البيع قبل الضريبة","grouped")+supTh("tax","ضريبة القيمة المضافة","grouped")+supTh("dis","خصم 1%","grouped")+supTh("total","صافي البيع بعد الضريبة والخصم","grouped")+supTh("paid","المسدد","grouped")+supTh("rem","المتبقي","grouped")+supTh("coll","التحصيل","grouped"):""}${supTh("status","الحالة","grouped")}<th class="sup-act-th">إجراء</th>
+    ${SB?supTh("buy","إجمالي الشراء","grouped"):""}${SS?supTh("sub","إجمالي البيع قبل الضريبة","grouped")+supTh("tax","ضريبة القيمة المضافة","grouped")+supTh("dis","خصم 1%","grouped")+supTh("total","صافي البيع بعد الضريبة والخصم","grouped")+supTh("paid","المسدد","grouped")+supTh("rem","المتبقي","grouped")+supTh("coll","التحصيل","grouped"):""}<th class="sup-post-th" title="حالة الترحيل المحاسبي — مشتريات ومبيعات">الترحيل</th>${supTh("status","الحالة","grouped")}<th class="sup-act-th">إجراء</th>
     ${supPaymentHeaders(maxSchedule).map((h,i)=>`<th class="pay-terms-col pay-terms-head${i===0?' pay-terms-start':''}${i<=1?' pay-cash':''}">${escapeHtml(h)}</th>`).join("")}
     </tr></thead><tbody>${rows}${typeof igSrGroupedRows==="function"?igSrGroupedRows(_srLines,SB,SS,maxSchedule):""}</tbody>${supGroupedFootHtml(total,groups,SB,SS,maxSchedule)}</table></div>`;
 }
@@ -34901,7 +34927,7 @@ function brPaintTable(){
   var gm=(brF[brTab]&&brF[brTab].g)||"";
   var body=rows.length? brBodyHtml(rows,cols,gm,function(r,i){
     return '<tr>'+cols.map(function(c){ return '<td data-l="'+brEsc(c.h)+'"'+(c.cls?' class="'+c.cls+(c.sticky?' c-sticky':'')+'"':(c.sticky?' class="c-sticky"':''))+'>'+c.f(r,i)+'</td>'; }).join("")+
-      '<td data-l="فتح"><div class="br-acts"><button type="button" class="br-open" onclick="brOpenRow(\''+r.src+'\',\''+brEsc(r.id)+'\',\''+brEsc(r.dir)+'\')">↗ فتح</button><button type="button" class="br-att" data-tra="'+brEsc(r.src+':'+r.id)+'" title="مرفقات الحركة" onclick="traOpen(\''+r.src+'\',\''+brEsc(r.id)+'\')">📎</button></div></td></tr>';
+      '<td data-l="فتح"><div class="br-acts"><button type="button" class="br-open" onclick="brOpenRow(\''+r.src+'\',\''+brEsc(r.id)+'\',\''+brEsc(r.dir)+'\')">↗ فتح</button><button type="button" class="br-att" data-tra="'+brEsc(r.src+':'+r.id)+'" title="مرفقات الحركة" onclick="traOpen(\''+r.src+'\',\''+brEsc(r.id)+'\')"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.4 11.05l-8.49 8.49a5.5 5.5 0 0 1-7.78-7.78l8.49-8.49a3.7 3.7 0 0 1 5.23 5.23l-8.49 8.49a1.85 1.85 0 0 1-2.62-2.62l7.78-7.78"/></svg></button></div></td></tr>';
   },1) : '<tr><td colspan="'+(cols.length+1)+'" data-l="—"><div class="empty" style="padding:24px">لا توجد حركات مطابقة للفلاتر.</div></td></tr>';
   var total=rows.reduce(function(a,r){return a+r.amount;},0);
   var foot=brFootRow(cols,total,rows.length,1);
@@ -56251,7 +56277,7 @@ body[data-theme="dark"] #igDevTools #igCalcFab,body[data-theme="dark"] #igDevToo
 <script>
 /* تاريخ ووقت آخر نسخة (index) اترفعت — القيمة دي fallback بس وبيحدّثها build3.sh تلقائيًا مع كل بناء،
    وفي التشغيل الحقيقي بنجيب آخر وقت رفع فعلي من السيرفر (Last-Modified للملف نفسه على GitHub Pages) في igBuildStampRefresh */
-const IG_BUILD_AT="2026-12-06T09:18:00+02:00";
+const IG_BUILD_AT="2026-12-06T12:10:00+02:00";
 function igBuildStampFmt(d){
   const o={timeZone:"Africa/Cairo"};
   const dt=d.toLocaleDateString("en-GB",Object.assign({day:"2-digit",month:"2-digit",year:"numeric"},o));
@@ -71082,9 +71108,9 @@ window.supGroupedFootHtml=function(total,groups,SB,SS,ms){
  let h=td('الإجمالي العام')+td('')+td(f(pol,0),'num');
  for(let i=0;i<7;i++)h+=td('');                      /* التاريخ..حساب المخزون */
  h+=td(f(total.sq,3),'num')+td(f(total.w,3),'num')+td('');   /* كمية، وزن، وحدة */
- if(SB)h+=td(f(total.buy),'num');
- if(SS)h+=td(f(total.sub),'num')+td(f(total.tax),'num')+td(f(total.dis),'num')+td('<strong>'+f(total.grand)+'</strong>','num')+td(f(total.paid),'num')+td('<strong>'+f(total.rem)+'</strong>','num')+td('');
- h+=td('')+td('','sup-act-tf');                     /* الحالة، الإجراء */
+ if(SB)h+=td(f(total.buy),'num sup-money');
+ if(SS)h+=td(f(total.sub),'num sup-money')+td(f(total.tax),'num sup-money')+td(f(total.dis),'num sup-money')+td('<strong>'+f(total.grand)+'</strong>','num sup-money sup-grand')+td(f(total.paid),'num sup-money')+td('<strong>'+f(total.rem)+'</strong>','num sup-money sup-grand')+td('');
+ h+=td('','sup-post-tf')+td('')+td('','sup-act-tf');                     /* الحالة، الإجراء */
  h+=td('','pay-terms-col pay-cash')+td(f(vals.reduce((a,g)=>a+(+g.payment.cashValue||0),0)),'pay-terms-col num pay-cash')+td(f(vals.reduce((a,g)=>a+(+g.payment.creditValue||0),0)),'pay-terms-col num')+td('','pay-terms-col')+td('','pay-terms-col');
  for(let i=0;i<ms;i++)h+=td(f(vals.reduce((a,g)=>a+(+(g.payment.schedule[i]||{}).amount||0),0)),'pay-terms-col num')+td('','pay-terms-col');
  return '<tfoot><tr>'+h+'</tr></tfoot>';
@@ -77167,7 +77193,7 @@ function traPaintCounts(){
     var els=document.querySelectorAll("[data-tra]");
     for(var i=0;i<els.length;i++){
       var el=els[i], n=TRA_COUNTS[el.getAttribute("data-tra")]||0;
-      el.textContent = n? ("📎 "+n) : "📎";
+      el.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.4 11.05l-8.49 8.49a5.5 5.5 0 0 1-7.78-7.78l8.49-8.49a3.7 3.7 0 0 1 5.23 5.23l-8.49 8.49a1.85 1.85 0 0 1-2.62-2.62l7.78-7.78"/></svg>' + (n? (' '+n) : '');
       el.title = n? ("مرفقات الحركة ("+n+")") : "إضافة مرفقات";
       if(n>0) el.className="br-att has"; else el.className="br-att";
     }
@@ -77838,7 +77864,7 @@ function sgExport(action){
       if(!e||!e.id||typeof traOpen!=="function") return h;
       var k=(typeof traKey==="function")?traKey("entry",e.id):("entry:"+e.id);
       var n=(window.TRA_COUNTS&&window.TRA_COUNTS[k])||0;
-      var btn='<button type="button" class="br-att'+(n?' has':'')+'" data-tra="'+String(k).replace(/"/g,"")+'" title="'+(n?('مرفقات السند ('+n+')'):'إضافة مرفقات')+'" onclick="traOpen(\'entry\',\''+String(e.id).replace(/['"\\]/g,"")+'\')">'+(n?('📎 '+n):'📎')+'</button>';
+      var btn='<button type="button" class="br-att'+(n?' has':'')+'" data-tra="'+String(k).replace(/"/g,"")+'" title="'+(n?('مرفقات السند ('+n+')'):'إضافة مرفقات')+'" onclick="traOpen(\'entry\',\''+String(e.id).replace(/['"\\]/g,"")+'\')">'+(n?('<svg viewBox=\"0 0 24 24\" width=\"13\" height=\"13\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M21.4 11.05l-8.49 8.49a5.5 5.5 0 0 1-7.78-7.78l8.49-8.49a3.7 3.7 0 0 1 5.23 5.23l-8.49 8.49a1.85 1.85 0 0 1-2.62-2.62l7.78-7.78\"/></svg>'+n):'<svg viewBox=\"0 0 24 24\" width=\"13\" height=\"13\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M21.4 11.05l-8.49 8.49a5.5 5.5 0 0 1-7.78-7.78l8.49-8.49a3.7 3.7 0 0 1 5.23 5.23l-8.49 8.49a1.85 1.85 0 0 1-2.62-2.62l7.78-7.78\"/></svg>')+'</button>';
       h=h.replace(/<\/div>\s*$/,btn+'</div>');
       clearTimeout(window.__vchAttT);
       window.__vchAttT=setTimeout(function(){ try{ if(typeof traLoadCounts==="function") traLoadCounts(); }catch(_){} },400);
@@ -78493,7 +78519,7 @@ html body #content .vcl-filters .fld select.inp:not(#_):not(#__){padding-left:20
 <script>
 /* شكل C لكل أزرار البرنامج النصية: يتحدد من الكلاس، والمقاس الأصلي لا يتغير */
 (function(){
-var EXC='.ap-bar,#mainSidebar,#nav,#mobileTabs,.topbar,.tabs,.pi-nav,[role="tab"],.ig-dp,.ms-dd,.ms-panel,.gl-screen-tabs,.tbf-seg,.gltb-seg,.glra-seg,.trb-chip,.tbf-xl,.tbf-vw,.si-chipbtn,.si-arrow,.th-fbtn,.cf-clear,.icon-btn,.igx-bp,.igx-bx,.igx-b';
+var EXC='.ap-bar,#mainSidebar,#nav,#mobileTabs,.topbar,.tabs,.pi-nav,[role="tab"],.ig-dp,.ms-dd,.ms-panel,.gl-screen-tabs,.tbf-seg,.gltb-seg,.glra-seg,.trb-chip,.tbf-xl,.tbf-vw,.si-chipbtn,.si-arrow,.th-fbtn,.cf-clear,.icon-btn,.igx-bp,.igx-bx,.igx-b,.sup-qbar,.sup-qchip,.md-acc-pop,.md-acc-item,.igap-res,.igap-item,.br-att';
 var L=/[A-Za-z\u0600-\u06FF]/;
 function variant(b){var c=b.classList;if(c.contains('danger')||c.contains('del')||c.contains('reject'))return 'igx-br';if(c.contains('ghost')||c.contains('secondary')||c.contains('alt'))return 'igx-bn';return 'igx-bg';}
 function tag(){var bs=document.querySelectorAll('button');for(var i=0;i<bs.length;i++){var b=bs[i];if(b.__igxB)continue;
@@ -79455,4 +79481,175 @@ body.page-purchaseOrders #content .igp-lastprice{font-size:9.5px!important;line-
   #content section.dx .dxa .dxa-ok:not(#_):not(#__)>b,#content .dxa-ok>b{flex:0 0 auto!important;white-space:nowrap!important;font-size:13.5px!important}
 }
 
+</style>
+
+<style id="ig-sup-polish-3">
+/* ===== شريط الفلاتر السريع (أوامر البيع / التجميع): بدون قطع + مسافات مضبوطة + بادج جوه الشيب ===== */
+#content:has(.supply-page) .supply-tabs{flex-wrap:wrap!important;overflow:visible!important;row-gap:6px!important}
+.supply-page .sup-stk-slot:not(:empty){flex:1 1 100%!important;margin:2px 0 0!important;padding:7px 0 0!important;border-inline-start:0!important;border-top:1px solid #e5eaf1!important;justify-content:flex-start!important;min-width:0!important}
+.supply-page .sup-stk-slot .sup-qbar{flex-wrap:wrap!important;gap:8px!important;row-gap:8px!important;width:100%!important;margin:0!important;min-width:0!important;overflow:visible!important}
+.supply-page .sup-stk-slot .sup-qchip{gap:8px!important;padding:6px 8px 6px 14px!important;font-size:12.5px!important;white-space:nowrap!important;flex:0 0 auto!important;max-width:none!important;background:#fff!important;border:1px solid #d9e0ea!important;color:#33415c!important;box-shadow:none!important;min-height:0!important}
+.supply-page .sup-stk-slot .sup-qchip span{overflow:visible!important;text-overflow:clip!important}
+.supply-page .sup-stk-slot .sup-qchip b{flex:0 0 auto!important;min-width:26px!important;padding:1px 9px!important;font-size:11.5px!important;border-radius:99px!important;background:#eef1f6!important;color:#33415c!important;border:1px solid #e3e8ef!important;text-align:center!important;position:static!important;margin:0!important}
+.supply-page .sup-stk-slot .sup-qchip.bad b{background:#fee2e2!important;color:#991b1b!important;border-color:#fecaca!important}
+.supply-page .sup-stk-slot .sup-qchip.mid b{background:#fef9c3!important;color:#854d0e!important;border-color:#fde68a!important}
+.supply-page .sup-stk-slot .sup-qchip.ok b{background:#dcfce7!important;color:#166534!important;border-color:#bbf7d0!important}
+.supply-page .sup-stk-slot .sup-qchip:hover{border-color:#c99724!important;background:#fffdf6!important}
+.supply-page .sup-stk-slot .sup-qchip.on{background:#0f2a52!important;border-color:#0f2a52!important;color:#fff!important}
+.supply-page .sup-stk-slot .sup-qchip.on b{background:#d4a017!important;border-color:#d4a017!important;color:#12233d!important}
+/* ===== عمود حالة الترحيل ===== */
+table[data-rs-key="supply-grouped"] th.sup-post-th{width:64px;min-width:64px;max-width:64px;text-align:center;padding:8px 4px;white-space:nowrap}
+table[data-rs-key="supply-grouped"] td.sup-post-td{width:64px;min-width:64px;max-width:64px;text-align:center;padding:6px 4px}
+table[data-rs-key="supply-grouped"] tfoot td.sup-post-tf{width:64px;min-width:64px;max-width:64px}
+.sup-post-pill{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:50%;font-size:13px;font-weight:900;line-height:1;vertical-align:middle}
+.sup-post-pill.ok{background:#dcfce7;color:#166534;border:1px solid #86efac}
+.sup-post-pill.mid{background:#fef3c7;color:#92400e;border:1px solid #fcd34d}
+.sup-post-pill.bad{background:#fee2e2;border:1px solid #fca5a5}
+.sup-post-pill.bad i{display:block;width:11px;height:11px;border-radius:50%;background:#dc2626}
+@media print{.sup-post-pill{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+</style>
+
+
+<style id="ig-sup-polish-4">
+/* ===== أزرار الإجراءات في جدول تجميع أوامر البيع: ألوان فاتحة مميزة لكل نوع عملية ===== */
+html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button{background:#f7f9fc!important;border:1px solid #d7dfea!important;border-bottom:1px solid #d7dfea!important;color:#33415c!important;box-shadow:0 1px 2px rgba(15,42,82,.06)!important;font-weight:800!important;gap:4px!important;line-height:1!important;letter-spacing:0!important}
+html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button:hover{filter:none!important;background:#eef2f8!important;border-color:#c3cfdf!important;box-shadow:0 2px 6px rgba(15,42,82,.12)!important;transform:translateY(-1px)}
+html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button.sup-note-ico{background:#fff8e5!important;border-color:#e8cf8e!important;color:#7a5200!important}
+html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button.sup-note-ico:hover{background:#fdf1cf!important;border-color:#dfbf72!important}
+html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button[onclick*="supPostBoth"]{background:#d9f1e3!important;border-color:#7cc79b!important;color:#0f5b34!important}
+html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button[onclick*="supPostBoth"]:hover{background:#c9ebd8!important;border-color:#5fba86!important}
+html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button[onclick*="supUnpostBoth"]{background:#fdeeee!important;border-color:#f0b4b4!important;color:#a01f1f!important}
+html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button[onclick*="supUnpostBoth"]:hover{background:#fbdede!important;border-color:#e79a9a!important}
+html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button.sup-post-state{background:#f0faf3!important;border-color:#b7e3c6!important;color:#14663c!important}
+html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button.sup-post-state:hover{background:#e2f6e9!important;border-color:#93d6ac!important}
+html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button.sup-post-state.sales{background:#eef5ff!important;border-color:#b9d4ef!important;color:#174f83!important}
+html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button.sup-post-state.sales:hover{background:#e0edff!important;border-color:#95bfe8!important}
+html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button.sup-post-action[onclick*="'purchase'"]{background:#eaf1ff!important;border-color:#a9c3f0!important;color:#1d4ed8!important}
+html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button.sup-post-action[onclick*="'purchase'"]:hover{background:#dce9ff!important;border-color:#87aeee!important}
+html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button.sup-post-action[onclick*="'sales'"]{background:#e9f7f3!important;border-color:#9ad8c6!important;color:#0f6b52!important}
+html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button.sup-post-action[onclick*="'sales'"]:hover{background:#daf1ea!important;border-color:#75c7b0!important}
+html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button[onclick*="supPostAccounts"]:not(.sup-post-action){background:#f7f9fc!important;border-color:#d7dfea!important;color:#64748b!important;min-width:28px!important}
+html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button[onclick*="supPostAccounts"]:not(.sup-post-action):hover{background:#eef2f8!important;color:#33415c!important}
+html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button.icon-btn.primary{background:#fff6dd!important;border-color:#e6c36b!important;color:#8a5a00!important}
+html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button.icon-btn.primary:hover{background:#ffefc9!important;border-color:#d9ad44!important}
+html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button[onclick*="supRedistributeOrderInstallments"]{background:#fff3e2!important;border-color:#f0c48a!important;color:#9a5b00!important}
+html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button[onclick*="supRedistributeOrderInstallments"]:hover{background:#ffe9cf!important;border-color:#e5a95c!important}
+html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button[onclick*="supOpenGroupPolicy"],html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button[onclick*="supGoOrderFlat"]{background:#f2f5fa!important;border-color:#d5dde8!important;color:#33415c!important}
+html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button[onclick*="supOpenGroupPolicy"]:hover,html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button[onclick*="supGoOrderFlat"]:hover{background:#e7edf6!important;border-color:#bfcbdb!important}
+html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button[onclick*="supPrintInvoiceForKey"]{background:#eef2f9!important;border-color:#c3d0e2!important;color:#0f2a52!important}
+html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button[onclick*="supPrintInvoiceForKey"]:hover{background:#e2e9f4!important;border-color:#a9bbd2!important}
+html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button{font-size:11.5px!important}
+html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button *{flex:0 0 auto!important}
+@media print{html body #content .supply-page .sup-grouped-wrap:not(#_):not(#__):not(#___):not(#____) table[data-rs-key="supply-grouped"] .td-actions:not(#_):not(#__) button{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+</style>
+
+<style id="ig-sup-polish-5">
+/* ===== أعمدة المبالغ في جدول تجميع أوامر البيع: عرض كافٍ + أرقام مصفوفة + صف إجمالي مضبوط (شاشة فقط) ===== */
+@media screen{
+#content .supply-page .sup-grouped-wrap table[data-rs-key="supply-grouped"] td.sup-money,
+#content .supply-page .sup-grouped-wrap table[data-rs-key="supply-grouped"] th.sup-money{
+  min-width:112px!important;padding-left:12px!important;padding-right:12px!important;
+  font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1;letter-spacing:0!important;
+  white-space:nowrap!important;overflow:visible!important;text-overflow:clip!important;direction:ltr!important;unicode-bidi:plaintext!important
+}
+#content .supply-page .sup-grouped-wrap table[data-rs-key="supply-grouped"] td.sup-money{text-align:center!important}
+#content .supply-page .sup-grouped-wrap table[data-rs-key="supply-grouped"] tfoot td.sup-money{
+  min-width:112px!important;padding-left:12px!important;padding-right:12px!important;
+  font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1;text-align:center!important;
+  white-space:nowrap!important;overflow:visible!important;text-overflow:clip!important;direction:ltr!important;unicode-bidi:plaintext!important
+}
+#content .supply-page .sup-grouped-wrap table[data-rs-key="supply-grouped"] tfoot td.sup-grand{color:#7a0b26!important;font-weight:900!important}
+#content .supply-page .sup-grouped-wrap table[data-rs-key="supply-grouped"] tfoot td.sup-grand strong{color:#7a0b26!important;font-weight:900!important}
+}
+</style>
+
+<style id="ig-sup-polish-6">
+/* ===== العمود الأول المثبّت (رقم أمر البيع) لازم يكون معتم عشان أرقام الأعمدة اللي بتمر تحته ما تبانش مقطوعة ===== */
+@media screen{
+#content .supply-page .sup-grouped-wrap table[data-rs-key="supply-grouped"] tbody td:first-child{background:#fff!important;box-shadow:-6px 0 8px -6px rgba(15,23,42,.22)!important}
+#content .supply-page .sup-grouped-wrap table[data-rs-key="supply-grouped"] tbody tr:nth-child(even) td:first-child{background:#fafbfd!important}
+#content .supply-page .sup-grouped-wrap table[data-rs-key="supply-grouped"] tbody tr:hover td:first-child{background:#fff7e0!important}
+#content .supply-page .sup-grouped-wrap table[data-rs-key="supply-grouped"] tbody tr.stk-unsettled td:first-child{background:#fff!important}
+#content .supply-page .sup-grouped-wrap table[data-rs-key="supply-grouped"] thead th:first-child{background:#26364b!important;box-shadow:-6px 0 8px -6px rgba(0,0,0,.35)!important}
+#content .supply-page .sup-grouped-wrap table[data-rs-key="supply-grouped"] tfoot td:first-child{background:#f3ead0!important;box-shadow:-6px 0 8px -6px rgba(15,23,42,.28)!important}
+}
+</style>
+
+
+
+<style id="ig-cust-layout-v2">
+/* ===== تنظيم الهيدر والمنيو والمساحات (لوحات الأنظمة وشاشات العهد) — شاشة فقط ===== */
+@media screen{
+/* 6) القوائم المنسدلة: ما تطلعش بره الشاشة — الطويلة تتمرر جوه نفسها */
+html body .ap-dd{max-width:min(340px,calc(100vw - 24px))!important;max-height:calc(100dvh - 118px)!important;overflow-y:auto!important;overflow-x:hidden!important;overscroll-behavior:contain;scrollbar-width:thin}
+html body .ap-dd::-webkit-scrollbar{width:8px}
+html body .ap-dd::-webkit-scrollbar-thumb{background:#d4a017;border-radius:8px}
+html body .ap-dd::-webkit-scrollbar-track{background:#f1f4f9}
+}
+@media screen and (min-width:901px){
+/* 1) منع أي توسّع أفقي يدفع القائمة الجانبية بره الشاشة */
+html body .layout{max-width:100vw}
+html body .layout:not(.collapsed){grid-template-columns:272px minmax(0,1fr)!important}
+html body .layout.collapsed{grid-template-columns:0 minmax(0,1fr)!important}
+html body .layout>main{min-width:0!important;max-width:100%}
+html body #content{min-width:0!important;max-width:100%}
+/* 2) شريط التطبيقات + المنيو: ارتفاع أقل */
+html body #app .ap-bar{height:44px!important;min-height:44px!important;padding:0 12px!important;gap:6px!important}
+html body #app .ap-bar button{font-size:12.5px!important;padding:5px 11px!important}
+html body #app main .topbar{padding:4px 14px!important;gap:8px!important;min-height:0!important;height:auto!important}
+html body #app main .topbar h2{font-size:15px!important}
+html body #app main .topbar .crumb{white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;max-width:34vw!important}
+html body #app main .topbar .ap-menus .ap-m>button{padding:4px 8px!important;font-size:12.5px!important;line-height:1.3!important;min-height:0!important}
+/* سطر مسار الشاشة مكرر (نفس المسار ظاهر في الشريط الكحلي) — مخفي على الديسكتوب عشان المنيو ما يتقاطعش معه */
+html body #content .ap-title{display:none!important}
+html body #content .ap-wrap{padding:6px 12px 18px!important}
+}
+@media screen and (min-width:701px){
+/* 3) كروت مؤشرات لوحة النظام: صف واحد مضغوط */
+html body #content .ad-ks{grid-template-columns:repeat(auto-fit,minmax(172px,1fr))!important;gap:8px!important}
+html body #content .ad-k{min-height:0!important;padding:9px 11px!important;border-radius:10px!important;gap:4px!important}
+html body #content .ad-k strong{font-size:16px!important;line-height:1.2!important}
+html body #content .ad-k .ad-kl{font-size:11px!important;line-height:1.3!important}
+html body #content .ad-k small{font-size:10px!important}
+html body #content .ad-g2{gap:10px!important}
+html body #content .ad-g2:has(> :only-child),html body #content .ad-ks:has(> :only-child){grid-template-columns:1fr!important}
+html body #content .ad-card{padding:10px 12px!important}
+/* 5) إخفاء أي حاوية فاضية */
+html body #content .ad-ks:empty,html body #content .ad-g2:empty,html body #content .ad-card:empty,html body #content .ad-g2>div:empty,html body #content .ad-ks>div:empty{display:none!important}
+}
+</style>
+
+<style id="ig-att-acc-fix">
+/* ===== علامة المرفقات في جداول الحركات المالية: لون مختلف عن باقي الأزرار + واضحة ===== */
+html body #content td .td-actions:not(#_):not(#__) button.br-att,html body #content td .br-acts:not(#_):not(#__) button.br-att{background:#fff!important;border:1.5px solid #d4a017!important;color:#8a5a00!important;border-radius:8px!important;padding:0 9px!important;height:26px!important;min-height:26px!important;min-width:34px!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;gap:4px!important;font-size:12.5px!important;font-weight:900!important;line-height:1!important;white-space:nowrap!important;flex:0 0 auto!important;box-shadow:0 1px 2px rgba(15,42,82,.10)!important;text-shadow:none!important}
+html body #content td .td-actions:not(#_):not(#__) button.br-att.has,html body #content td .br-acts:not(#_):not(#__) button.br-att.has{background:linear-gradient(#ffe9a8,#fbd873)!important;border-color:#b8860b!important;color:#5c3d00!important}
+html body #content td .td-actions:not(#_):not(#__) button.br-att:hover,html body #content td .br-acts:not(#_):not(#__) button.br-att:hover{background:#fff6d8!important;border-color:#c99724!important}
+html body #content td .td-actions:not(#_):not(#__) button.br-att.has:hover,html body #content td .br-acts:not(#_):not(#__) button.br-att.has:hover{background:linear-gradient(#ffe08a,#f8cd5e)!important;border-color:#a9760a!important}
+html body #content td .td-actions:not(#_):not(#__) button.br-att svg,html body #content td .br-acts:not(#_):not(#__) button.br-att svg{width:13px!important;height:13px!important;flex:0 0 auto!important;stroke:currentColor!important}
+@media print{html body #content td button.br-att{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+/* ===== قائمة اختيار الحساب: بيضا عادية، والصف النشط/المرور بس هو اللي يتلوّن ===== */
+html body .md-acc-pop{max-height:calc(100dvh - 16px)!important}
+html body .md-acc-item,html body .igap-item{background:#fff!important;color:#1a1a1a!important;border:0!important;border-bottom:1px solid #f1ead6!important;border-radius:0!important;box-shadow:none!important;height:auto!important;min-height:0!important;padding:9px 12px!important;font-size:12.5px!important;font-weight:600!important;line-height:1.5!important;white-space:normal!important;display:flex!important;width:100%!important;gap:14px!important;align-items:center!important;text-align:right!important;justify-content:flex-start!important;flex:0 0 auto!important;cursor:pointer!important}
+html body .md-acc-item:hover,html body .igap-item:hover,html body .igap-item.act{background:#fffbea!important;outline:0!important}
+html body .md-acc-item.kb-active{background:#e8f0fb!important;outline:2px solid #c99724!important;outline-offset:-2px!important}
+html body .md-acc-item b,html body .igap-item b{min-width:125px!important;text-align:left!important;color:#92400e!important;font-weight:900!important;flex:0 0 auto!important}
+html body .md-acc-item span,html body .igap-item span{flex:1!important;min-width:0!important;overflow:hidden!important;text-overflow:ellipsis!important}
+html body .igap-item.sel{background:#fde68a!important}
+</style>
+
+<style id="ig-dlg-foot-gap">
+/* ===== شريط أزرار النوافذ: مسافات مضبوطة (كان gap:var(--sp-2) بيطلع صفر في بعض الحالات) ===== */
+html body #modalBackdrop .modal .mfoot,html body #modalBackdrop .modal .modal-foot{gap:10px!important;column-gap:10px!important;row-gap:10px!important}
+html body #modalBackdrop .modal .mfoot .btn,html body #modalBackdrop .modal .modal-foot .btn{min-height:40px!important;padding:0 16px!important;border-radius:10px!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;flex:0 0 auto!important}
+@media screen and (max-width:600px){html body #modalBackdrop .modal .mfoot .btn{min-height:44px!important;padding:0 14px!important}}
+</style>
+
+<style id="ig-tb-diff-badge">
+/* ===== خانة «الفرق» في هيدر ميزان المراجعة: شارة بارزة منفصلة (شاشة فقط) ===== */
+@media screen{
+.igr-hdr .hr .mi.mi-diff{background:linear-gradient(180deg,#ffe9a8,#f5c453)!important;border:1.5px solid #d4a017!important;border-right:1.5px solid #d4a017!important;border-radius:10px!important;padding:4px 12px!important;margin:0 6px!important;box-shadow:0 2px 8px rgba(0,0,0,.25)!important;min-width:158px;justify-content:center!important;align-self:center!important}
+.igr-hdr .hr .mi.mi-diff span{color:#7a5200!important;font-size:10.5px!important;font-weight:900!important;opacity:1!important}
+.igr-hdr .hr .mi.mi-diff b{color:#3a2600!important;font-size:17px!important;font-weight:900!important;line-height:1.2!important;direction:ltr;font-variant-numeric:tabular-nums;white-space:nowrap}
+@media(max-width:760px){.igr-hdr .hr .mi.mi-diff{min-width:0;width:100%;margin:4px 0!important}}
+}
 </style>
