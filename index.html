@@ -26747,6 +26747,43 @@ function supSetView(g){ supFilter.grouped=g; supBreak=""; supSaveUi(); go("suppl
 function supShowFlat(){ supFilter.grouped=false; supBreak=""; supSaveUi(); renderSupply(); }
 function supToggleBreak(k){ supBreak=k; supFilter.grouped=false; supSaveUi(); renderSupply(); }
 function renderSupply(){
+  /* حماية الـscroll من القفز لفوق عند إعادة الرسم بعد الترحيل أو التحديث */
+  const _c=document.getElementById("content");
+  const _sv=document.getElementById("supView");
+  const _wraps=[];
+  const _st=_c?_c.scrollTop:0;
+  try{
+    if(_sv){
+      _sv.querySelectorAll(".tbl-wrap, .sup-grouped-wrap").forEach(el=>{
+        if(el) _wraps.push({el,top:el.scrollTop,left:el.scrollLeft});
+      });
+    }
+  }catch(_){}
+  const _restore=()=>{
+    try{
+      const nc=document.getElementById("content");
+      if(nc&&_st>0) nc.scrollTop=_st;
+      /* استعادة scroll للـ.tbl-wrap/.sup-grouped-wrap داخل supView الجديد */
+      const nsv=document.getElementById("supView");
+      if(nsv){
+        const newWraps=nsv.querySelectorAll(".tbl-wrap, .sup-grouped-wrap");
+        _wraps.forEach((rec,i)=>{
+          const nel=newWraps[i];
+          if(nel){
+            if(rec.top>0) nel.scrollTop=rec.top;
+            if(rec.left>0) nel.scrollLeft=rec.left;
+          }
+        });
+      }
+    }catch(_){}
+  };
+  const _result=_renderSupplyCore();
+  /* استعادة مرتين: فوراً وبعد الـframe التالي، لأن بعض العروض بتـremount بالـasync */
+  _restore();
+  try{ requestAnimationFrame(_restore); }catch(_){ setTimeout(_restore,0); }
+  return _result;
+}
+function _renderSupplyCore(){
   const C=supCompute(), {L,T}=C;
   const k=(x)=>`<div class="kpi"><div class="lbl">${x.l}</div><div class="val small"${x.c?` style="color:${x.c}"`:""}>${fmt(x.n,x.d)}</div><div class="sub">${x.s||""}</div></div>`;
   document.getElementById("supKpis").innerHTML=supKpiList(C).map(k).join("");
@@ -51516,8 +51553,115 @@ const faIsoDate=v=>/^\d{4}-\d{2}-\d{2}$/.test(String(v||'').trim());
 async function faRefreshAll(){await faDbLoad();try{await glLoad(true);}catch(e){}faRender();}
 function faRunsHtml(){const money=n=>(+n||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}),runs=(faData.runs||[]).slice().sort((a,b)=>String(b.period_from).localeCompare(String(a.period_from)));
  return `<hr><h3>تشغيلات الإهلاك</h3><div class="tbl-wrap"><table><thead><tr><th>من</th><th>إلى</th><th>الإجمالي</th><th>الحالة</th><th>رقم القيد</th><th></th></tr></thead><tbody>${runs.map(r=>{const en=(typeof glState!=='undefined'&&glState?.entries||[]).find(e=>e.id===r.gl_entry_id);return `<tr><td>${faEsc(r.period_from)}</td><td>${faEsc(r.period_to)}</td><td>${money(r.total_amount)}</td><td>${faEsc(FA_RUNST[r.status]||r.status)}</td><td>${faEsc(en?en.entry_no:'—')}</td><td>${r.status==='posted'?`<button class="btn sm secondary" onclick="faRevDep('${faEsc(r.id)}')">عكس</button>`:''}</td></tr>`;}).join('')||'<tr><td colspan="6">لا توجد تشغيلات</td></tr>'}</tbody></table></div>`;}
-function faDraftsHtml(){const ds=(faData.assets||[]).filter(faIsUnposted),money=n=>(+n||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}),accs=(typeof glState!=='undefined'&&glState?.accounts||[]).filter(x=>x.is_active&&!x.is_group&&x.allow_posting);
- return `<hr><h3>مسودات الشراء بانتظار الاعتماد</h3><div class="tbl-wrap"><table><thead><tr><th>رقم الأصل</th><th>الاسم</th><th>قيمة الشراء (شاملة)</th><th>الضرائب</th><th>القيمة بعد الضرائب</th><th>تاريخ الشراء</th><th>السداد</th><th>الحساب الدائن</th><th></th></tr></thead><tbody>${ds.map(a=>`<tr><td>${faEsc(a.no)}</td><td>${faEsc(a.name)}</td><td>${money(a.gross==null?a.cost:a.gross)}</td><td>${(()=>{const ts=faAssetTaxes(a);if(!ts.length)return '—';const v=ts.filter(x=>x.tax_kind==='vat').reduce((s,x)=>s+(+x.amount||0),0),w=ts.filter(x=>x.tax_kind==='withholding').reduce((s,x)=>s+(+x.amount||0),0);return (v?'مضافة '+money(v):'')+(v&&w?' / ':'')+(w?'خصم '+money(w):'');})()}</td><td>${money(a.cost)}</td><td>${faEsc(a.purchaseDate||'—')}</td><td>${faEsc(FA_PAYM[a.paymentMethod]||a.paymentMethod||'—')}</td><td><select id="faCr_${faEsc(a.id)}"><option value="">اختر الحساب</option>${accs.map(x=>`<option value="${faEsc(x.id)}"${x.id===a.paymentAccountId?' selected':''}>${faEsc(x.account_code+' — '+x.account_name)}</option>`).join('')}</select></td><td><button class="btn sm" onclick="faTaxEditOpen('${faEsc(a.id)}')">الضرائب</button> <button class="btn sm primary" onclick="faApprove('${faEsc(a.id)}')">اعتماد وترحيل</button></td></tr>`).join('')||'<tr><td colspan="9">لا توجد مسودات</td></tr>'}</tbody></table></div><p class="muted">الاعتماد ينشئ قيد شراء مُرحّلاً (مدين حساب الأصل بالقيمة بعد الضرائب + مدين حسابات الضريبة المضافة / دائن الحساب المختار بالإجمالي مخصوماً منه ضرائب الخصم + دائن حسابات ضرائب الخصم). للشراء الآجل اختر حساب المورد.</p>`;}
+function faDraftsHtml(){
+ const ds=(faData.assets||[]).filter(faIsUnposted);
+ const money=n=>(+n||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+ const _fmtQ=v=>(+v||0).toString();
+ const accs=(typeof glState!=='undefined'&&glState?.accounts||[]).filter(x=>x.is_active&&!x.is_group&&x.allow_posting);
+ const txSummary=a=>{const ts=faAssetTaxes(a);if(!ts.length)return '—';const v=ts.filter(x=>x.tax_kind==='vat').reduce((s,x)=>s+(+x.amount||0),0),w=ts.filter(x=>x.tax_kind==='withholding').reduce((s,x)=>s+(+x.amount||0),0);return (v?'مضافة '+money(v):'')+(v&&w?' / ':'')+(w?'خصم '+money(w):'');};
+ return `<hr><h3>مسودات الشراء بانتظار الاعتماد <small style="color:#555;font-weight:500;font-size:11.5px">— عدّل القيم مباشرة في السطر ثم اضغط «💾 حفظ» لتحديث المسودة والحسابات</small></h3>
+ <div class="tbl-wrap"><table class="fa-drafts-tbl"><thead><tr>
+   <th>رقم الأصل</th><th>الاسم</th><th>قيمة الشراء (شاملة)</th><th>الضرائب</th><th>القيمة بعد الضرائب</th><th>تاريخ الشراء</th><th>العمر (سنوات)</th><th>السداد</th><th>الحساب الدائن</th><th>الإجراء</th>
+ </tr></thead><tbody>${ds.map(a=>{
+   const hasTax=faHasTax(a),gross=a.gross==null?a.cost:a.gross;
+   return `<tr data-aid="${faEsc(a.id)}" class="fa-draft-row">
+     <td style="font-weight:800">${faEsc(a.no)}</td>
+     <td><input class="inp fa-ed" id="faD_name_${faEsc(a.id)}" value="${faEsc(a.name||'')}" style="min-width:140px;font-weight:700"></td>
+     <td><input class="inp fa-ed" id="faD_gross_${faEsc(a.id)}" type="number" min="0" step="0.01" value="${_fmtQ(gross)}" ${hasTax?'readonly title="للتعديل استخدم زرار «الضرائب»"':''} style="min-width:110px;text-align:left;direction:ltr"></td>
+     <td>${txSummary(a)}</td>
+     <td class="num" style="font-weight:800;color:#065f46"><span id="faD_net_${faEsc(a.id)}">${money(a.cost)}</span></td>
+     <td><input class="inp fa-ed" id="faD_pd_${faEsc(a.id)}" type="date" value="${faEsc(String(a.purchaseDate||'').slice(0,10))}" style="min-width:140px"></td>
+     <td><input class="inp fa-ed" id="faD_life_${faEsc(a.id)}" type="number" min="0.01" step="0.01" value="${_fmtQ(a.life)}" style="width:80px;text-align:left;direction:ltr"></td>
+     <td>${faEsc(FA_PAYM[a.paymentMethod]||a.paymentMethod||'—')}</td>
+     <td><select class="inp fa-ed" id="faCr_${faEsc(a.id)}" style="min-width:160px"><option value="">اختر الحساب</option>${accs.map(x=>`<option value="${faEsc(x.id)}"${x.id===a.paymentAccountId?' selected':''}>${faEsc(x.account_code+' — '+x.account_name)}</option>`).join('')}</select></td>
+     <td style="white-space:nowrap">
+       <button class="btn sm" onclick="faSaveDraftRow('${faEsc(a.id)}')" title="حفظ التعديلات على المسودة" style="background:#fff6dc;color:#92400e;border-color:#e6c36b;font-weight:800">💾 حفظ</button>
+       <button class="btn sm ghost" onclick="faTaxEditOpen('${faEsc(a.id)}')" title="تعديل الضرائب">🧾 الضرائب</button>
+       <button class="btn sm primary" onclick="faApprove('${faEsc(a.id)}')" title="اعتماد الأصل وترحيل قيد الشراء">✓ اعتماد وترحيل</button>
+     </td></tr>`;}).join('')||'<tr><td colspan="10" style="text-align:center;color:#888">لا توجد مسودات</td></tr>'}</tbody></table></div>
+ <style>
+   .fa-drafts-tbl .inp.fa-ed{padding:5px 8px;font-size:12.5px;border:1px solid #d9e0ea;border-radius:7px;background:#fff}
+   .fa-drafts-tbl .inp.fa-ed:focus{border-color:#D4A017;outline:1px solid #D4A017;background:#fffbea}
+   .fa-drafts-tbl .inp.fa-ed[readonly]{background:#f3f4f6;color:#6b7280;cursor:not-allowed}
+ </style>
+ <p class="muted">الاعتماد ينشئ قيد شراء مُرحّلاً (مدين حساب الأصل بالقيمة بعد الضرائب + مدين حسابات الضريبة المضافة / دائن الحساب المختار بالإجمالي مخصوماً منه ضرائب الخصم + دائن حسابات ضرائب الخصم). للشراء الآجل اختر حساب المورد. <b>عدّل القيم في السطر ثم اضغط «💾 حفظ» قبل الاعتماد.</b></p>`;}
+
+/* حفظ تعديلات مسودة أصل مباشرة من داخل الصف — بدون فتح شاشة ثانية — يحدّث البيانات ويعيد الحساب
+   يستخدم RPC fa_update_asset_draft بدل UPDATE المباشر لتجاوز permission denied على fa_assets */
+window.faSaveDraftRow=id=>faGuard(async()=>{
+  if(!faCan('add'))return toast('لا تملك صلاحية التعديل','err');
+  const a=(faData.assets||[]).find(x=>x.id===id); if(!a||!faIsUnposted(a))return toast('المسودة غير موجودة أو تم اعتمادها','err');
+  const g=k=>document.getElementById('faD_'+k+'_'+id)?.value||'';
+  const name=g('name').trim(),gross=faHasTax(a)?(+a.gross||+a.cost||0):(+g('gross')||0),pd=g('pd'),life=+g('life')||0;
+  if(!name)return toast('أدخل اسم الأصل','err');
+  if(gross<=0)return toast('قيمة الشراء يجب أن تكون أكبر من صفر','err');
+  if(life<=0)return toast('العمر الإنتاجي يجب أن يكون أكبر من صفر','err');
+  if(+a.residual>gross)return toast('القيمة التخريدية تتجاوز قيمة الشراء','err');
+  const cr=document.getElementById('faCr_'+id)?.value||null;
+  try{
+    const r=await sb.rpc('fa_update_asset_draft',{
+      p_asset_id:id,
+      p_asset_name:name,
+      p_cost_center_id:a.costCenter||null,
+      p_supplier_name:a.supplier||null,
+      p_purchase_date:pd||null,
+      p_ready_date:a.readyDate||null,
+      p_acquisition_cost:faHasTax(a)?null:gross,
+      p_residual_value:+a.residual||null,
+      p_useful_life_years:life,
+      p_payment_account_id:cr||null
+    });
+    if(r.error){
+      const em=String(r.error.message||r.error);
+      if(/Could not find the function|schema cache/i.test(em)){
+        throw new Error('دالة fa_update_asset_draft مش موجودة على Supabase بعد — شغّل ملف fa_update_asset_draft.sql على SQL Editor ثم أعد المحاولة');
+      }
+      throw r.error;
+    }
+    await faRefreshAll();
+    toast('تم حفظ المسودة وإعادة الحساب','ok');
+  }catch(e){ toast('تعذر الحفظ: '+faRpcMsg(e),'err'); }
+});
+
+/* استبدل saveEditImpl القديم أيضاً ليستخدم الـRPC */
+if(typeof saveEditImpl==='function'){
+  const _oldSaveEdit=saveEditImpl;
+  saveEditImpl=async function(id){
+    const a=(faData.assets||[]).find(x=>x.id===id); if(!a||!faIsUnposted(a))return;
+    const g=i=>document.getElementById('fa3E_'+i)?.value||'';
+    const name=g('name').trim(),cost=faHasTax(a)?a.cost:(+g('cost')||0),res=+g('res')||0,life=+g('life')||0;
+    if(!name||cost<=0||life<=0)return toast('أدخل الاسم وتكلفة وعمر إنتاجي صحيحين','err');
+    if(res>cost)return toast('القيمة التخريدية لا يجوز أن تتجاوز التكلفة','err');
+    try{
+      const r=await sb.rpc('fa_update_asset_draft',{
+        p_asset_id:id,
+        p_asset_name:name,
+        p_description:g('desc')||null,
+        p_cost_center_id:g('cc')||null,
+        p_supplier_name:g('sup')||null,
+        p_purchase_date:g('pd')||null,
+        p_ready_date:g('rd')||null,
+        p_acquisition_cost:faHasTax(a)?null:cost,
+        p_residual_value:res,
+        p_useful_life_years:life,
+        p_payment_account_id:a.paymentAccountId||null
+      });
+      if(r.error){
+        const em=String(r.error.message||r.error);
+        if(/Could not find the function|schema cache/i.test(em)){
+          throw new Error('دالة fa_update_asset_draft مش موجودة على Supabase بعد — شغّل ملف fa_update_asset_draft.sql ثم أعد المحاولة');
+        }
+        throw r.error;
+      }
+      const pane=document.querySelector('#modalBackdrop .fa3-pane[data-p="info"]');
+      const ft=document.querySelector('#modalBackdrop .mfoot');
+      if(pane)pane.removeAttribute('data-original-html');
+      if(ft)ft.removeAttribute('data-original-html');
+      await faRefreshAll();toast('تم تعديل المسودة','ok');
+      if(typeof fa3Card==='function')fa3Card(id);
+    }catch(e){toast('تعذر التعديل: '+faRpcMsg(e),'err');}
+  };
+}
 async function faPostDepImpl(){if(!faCan('post'))return toast('لا تملك صلاحية الترحيل','err');const from=document.getElementById('faDepFrom')?.value,to=document.getElementById('faDepTo')?.value;if(!from||!to||to<from)return toast('حدد فترة صحيحة','err');
  const jr=faSetVal('dep');if(!jr)return toast('حدد يومية الإهلاك في إعدادات الأصول أولاً','err');
  const ok=await askConfirm(`ترحيل إهلاك الفترة من ${from} إلى ${to}؟\nسيتم إنشاء قيد واحد وترحيله، ولا يمكن تكرار نفس الفترة.`,{title:'ترحيل الإهلاك',ok:'نعم، رحّل',cancel:'إلغاء'});if(!ok)return;
@@ -51533,7 +51677,10 @@ async function faApproveImpl(id){if(!faCan('post'))return toast('لا تملك �
  const ok=await askConfirm(`اعتماد الأصل ${a.no} — ${a.name} وترحيل قيد الشراء؟`,{title:'اعتماد شراء أصل',ok:'نعم، اعتمد',cancel:'إلغاء'});if(!ok)return;
  try{
   // fa_post_asset_purchase تقرأ حساب الدائن من بطاقة الأصل (payment_account_id) → نحفظه أولاً لو اختلف
-  if(cr!==a.paymentAccountId){const u=await sb.from(FA_DB.asset).update({payment_account_id:cr}).eq('id',id).eq('posting_status','unposted').select('id');if(u.error)throw u.error;if(!u.data||!u.data.length)throw new Error('تعذر حفظ الحساب الدائن على بطاقة الأصل (صلاحية الجدول)');}
+  if(cr!==a.paymentAccountId){
+    const r0=await sb.rpc('fa_update_asset_draft',{p_asset_id:id,p_asset_name:a.name||'',p_cost_center_id:a.costCenter||null,p_supplier_name:a.supplier||null,p_purchase_date:a.purchaseDate||null,p_ready_date:a.readyDate||null,p_acquisition_cost:faHasTax(a)?null:(+a.cost||0),p_residual_value:+a.residual||0,p_useful_life_years:+a.life||0,p_payment_account_id:cr});
+    if(r0.error){const em=String(r0.error.message||r0.error);if(/Could not find the function|schema cache/i.test(em))throw new Error('دالة fa_update_asset_draft مش موجودة على Supabase بعد — شغّل ملف fa_update_asset_draft.sql على SQL Editor ثم أعد المحاولة');throw r0.error;}
+  }
   const r=await sb.rpc('fa_post_asset_purchase',{p_asset_id:id,p_journal_id:jr,p_idempotency_key:faKey('PUR')});if(r.error)throw r.error;await faRefreshAll();toast('تم اعتماد الأصل وترحيل قيد الشراء','ok');}catch(e){toast('تعذر الاعتماد: '+faRpcMsg(e),'err');}}
 // ---- الإضافات والتحسينات + الاستبعاد (fa_create_asset_event / fa_post_asset_event / fa_reverse_source)
 const FA_EVT={addition:'إضافة',improvement:'تحسين رأسمالي',disposal:'استبعاد'},FA_EVST={draft:'مسودة',posted:'مُرحّل',reversed:'معكوس'};
@@ -52391,11 +52538,26 @@ input[type=checkbox],input[type=radio]{accent-color:var(--gold)!important}
     const name=g('name').trim(),cost=faHasTax(a)?a.cost:(+g('cost')||0),res=+g('res')||0,life=+g('life')||0;
     if(!name||cost<=0||life<=0)return toast('أدخل الاسم وتكلفة وعمر إنتاجي صحيحين','err');
     if(res>cost)return toast('القيمة التخريدية لا يجوز أن تتجاوز التكلفة','err');
-    const payload={asset_name:name,description:g('desc')||null,cost_center_id:g('cc')||null,supplier_name:g('sup')||null,purchase_date:g('pd')||null,ready_date:g('rd')||null,acquisition_cost:cost,residual_value:res,useful_life_years:life};
     try{
-      const u=await sb.from(FA_DB.asset).update(payload).eq('id',id).eq('posting_status','unposted').select('id');
-      if(u.error)throw u.error;
-      if(!u.data||!u.data.length)throw new Error('لم يُحدَّث أي سجل — الأصل ليس مسودة أو لا تملك صلاحية تعديل الجدول');
+      /* نستخدم RPC بدل UPDATE المباشر لتجاوز permission denied على fa_assets */
+      const u=await sb.rpc('fa_update_asset_draft',{
+        p_asset_id:id,
+        p_asset_name:name,
+        p_description:g('desc')||null,
+        p_cost_center_id:g('cc')||null,
+        p_supplier_name:g('sup')||null,
+        p_purchase_date:g('pd')||null,
+        p_ready_date:g('rd')||null,
+        p_acquisition_cost:faHasTax(a)?null:cost,
+        p_residual_value:res,
+        p_useful_life_years:life,
+        p_payment_account_id:a.paymentAccountId||null
+      });
+      if(u.error){
+        const em=String(u.error.message||u.error);
+        if(/Could not find the function|schema cache/i.test(em))throw new Error('دالة fa_update_asset_draft مش موجودة على Supabase بعد — شغّل ملف fa_update_asset_draft.sql على SQL Editor ثم أعد المحاولة');
+        throw u.error;
+      }
       /* نظّف وضع التعديل الـinline قبل إعادة الرسم */
       const pane=document.querySelector('#modalBackdrop .fa3-pane[data-p="info"]');
       const ft=document.querySelector('#modalBackdrop .mfoot');
@@ -52442,9 +52604,26 @@ input[type=checkbox],input[type=radio]{accent-color:var(--gold)!important}
 
   async function postCore(a,cr,jr){
     if(cr!==a.paymentAccountId){
-      const u=await sb.from(FA_DB.asset).update({payment_account_id:cr}).eq('id',a.id).eq('posting_status','unposted').select('id');
-      if(u.error)throw u.error;
-      if(!u.data||!u.data.length)throw new Error('تعذر حفظ الحساب المقابل على بطاقة الأصل (صلاحية الجدول)');
+      /* نستخدم RPC بدل UPDATE المباشر لتجاوز permission denied على fa_assets */
+      const r0=await sb.rpc('fa_update_asset_draft',{
+        p_asset_id:a.id,
+        p_asset_name:a.name||'',
+        p_cost_center_id:a.costCenter||null,
+        p_supplier_name:a.supplier||null,
+        p_purchase_date:a.purchaseDate||null,
+        p_ready_date:a.readyDate||null,
+        p_acquisition_cost:faHasTax(a)?null:(+a.cost||0),
+        p_residual_value:+a.residual||0,
+        p_useful_life_years:+a.life||0,
+        p_payment_account_id:cr
+      });
+      if(r0.error){
+        const em=String(r0.error.message||r0.error);
+        if(/Could not find the function|schema cache/i.test(em)){
+          throw new Error('دالة fa_update_asset_draft مش موجودة على Supabase بعد — شغّل ملف fa_update_asset_draft.sql على SQL Editor ثم أعد المحاولة');
+        }
+        throw r0.error;
+      }
     }
     const _K=(window.__igFaKeys=window.__igFaKeys||{});
     const _key=_K[a.id]||(_K[a.id]=faKey('PUR'));   /* v15: نفس المفتاح لحد ما النتيجة تتأكد */
@@ -52457,8 +52636,26 @@ input[type=checkbox],input[type=radio]{accent-color:var(--gold)!important}
     const a=(faData.assets||[]).find(x=>x.id===id);if(!a||!isDraft(a))return;
     const cr=document.getElementById('fa3Cr')?.value||'';if(!cr)return toast('اختر الحساب المقابل','err');
     try{
-      const u=await sb.from(FA_DB.asset).update({payment_account_id:cr}).eq('id',id).eq('posting_status','unposted').select('id');
-      if(u.error)throw u.error;if(!u.data||!u.data.length)throw new Error('تعذر الحفظ (صلاحية الجدول)');
+      /* نستخدم RPC بدل UPDATE المباشر لتجاوز permission denied على fa_assets */
+      const r=await sb.rpc('fa_update_asset_draft',{
+        p_asset_id:id,
+        p_asset_name:a.name||'',
+        p_cost_center_id:a.costCenter||null,
+        p_supplier_name:a.supplier||null,
+        p_purchase_date:a.purchaseDate||null,
+        p_ready_date:a.readyDate||null,
+        p_acquisition_cost:faHasTax(a)?null:(+a.cost||0),
+        p_residual_value:+a.residual||0,
+        p_useful_life_years:+a.life||0,
+        p_payment_account_id:cr
+      });
+      if(r.error){
+        const em=String(r.error.message||r.error);
+        if(/Could not find the function|schema cache/i.test(em)){
+          throw new Error('دالة fa_update_asset_draft مش موجودة على Supabase بعد — شغّل ملف fa_update_asset_draft.sql على SQL Editor ثم أعد المحاولة');
+        }
+        throw r.error;
+      }
       await faRefreshAll();toast('تم حفظ الحساب المقابل','ok');fa3Card(id);
     }catch(e){toast('تعذر الحفظ: '+faRpcMsg(e),'err');}
   }
