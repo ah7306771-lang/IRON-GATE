@@ -5272,12 +5272,39 @@ async function runRemoteRefresh(){
     return;
   }
   remoteRefreshBusy=true;
+  /* حماية الـscroll من القفز لفوق لما تحديث realtime يعيد رسم الشاشة بالكامل */
+  const _c=document.getElementById("content");
+  const _scrollTop=_c?_c.scrollTop:0;
+  const _wrapScrolls=[];
+  try{
+    document.querySelectorAll(".tbl-wrap, #faBody .tbl-wrap, #fa3Assets").forEach(el=>{
+      if(el&&el.scrollTop>0) _wrapScrolls.push([el.id||el.className,el.scrollTop,el]);
+    });
+  }catch(_){}
   try{
     await _withTop(()=>loadMaster(isAdmin()));
     remoteRefreshNotice=false;
     const page=canView(currentPage)?currentPage:firstAllowedPage();
     if(page) go(page);
     try{ saFloatRender(); }catch(e){}
+    /* استعادة الـscroll بعد إعادة الرسم (داخل rAF علشان الـDOM يبقى اتحدّث) */
+    requestAnimationFrame(()=>{
+      try{
+        const nc=document.getElementById("content");
+        if(nc&&_scrollTop>0) nc.scrollTop=_scrollTop;
+        _wrapScrolls.forEach(([key,top])=>{
+          try{
+            let newEl=null;
+            if(key&&document.getElementById(key)) newEl=document.getElementById(key);
+            else{
+              const all=document.querySelectorAll(".tbl-wrap");
+              newEl=all[0]||null;
+            }
+            if(newEl) newEl.scrollTop=top;
+          }catch(_){}
+        });
+      }catch(_){}
+    });
   }catch(e){
     console.warn("تعذر تحديث البيانات المشتركة:",e);
     remoteRefreshTimer=setTimeout(runRemoteRefresh,5000);
@@ -24390,7 +24417,9 @@ function customerHasDiscount1Pct(customerName){
 function policyDiscountCalc(d){
   d=d||draft; const items=(d&&d.items)||[], applyVat=d.applyVat!==false;
   const vat=Math.max(0,Number(d.vatPct==null?settingsVatPct():d.vatPct)||0), vk=applyVat?1+vat/100:1;
-  const lines=items.map(it=>{const gross=r2(Math.max(0,+it.actualWeight||0)*Math.max(0,+it.sellPrice||0)/vk);return {gross,disc:0};});
+  // #7 ملاحظة: `gross` هنا = exclusive VAT (قبل الضريبة)، بينما في calcItem `grossBefore` = inclusive VAT.
+  // الـgrossExVat هو الأساس لحساب الخصم في هذه الدالة.
+  const lines=items.map(it=>{const grossExVat=r2(Math.max(0,+it.actualWeight||0)*Math.max(0,+it.sellPrice||0)/vk);return {gross:grossExVat,disc:0};});
   let err="";
   items.forEach((it,i)=>{const l=lines[i],v=parseFloat(String(it.discVal==null?"":it.discVal).replace(",","."))||0,t=it.discType==="amt"?"amt":"pct";if(v<0)err=err||`الخصم لا يمكن أن يكون أقل من صفر (صنف ${i+1})`;if(t==="pct"&&v>100)err=err||`نسبة خصم الصنف ${i+1} لا يمكن أن تزيد عن 100%`;const x=t==="pct"?r2(l.gross*v/100):r2(v);if(x>l.gross+0.005)err=err||`خصم الصنف أكبر من قيمة الصنف رقم ${i+1}`;l.disc=Math.min(Math.max(x,0),l.gross);});
   const base=lines.map(l=>Math.max(0,l.gross-l.disc)), R=r2(base.reduce((a,b)=>a+b,0));
@@ -24417,9 +24446,12 @@ function calcItem(it, opts){
   const base=applyVat?r2((grossBefore-legacyTradeDiscount)/(1+(vatPct/100))):r2(grossBefore-legacyTradeDiscount);
   const tradeDiscount=Math.min(Math.max(Number(opts&&opts.lineDiscount)||0,0),base);
   const subtotal=r2(base-tradeDiscount);
-  const tax=applyVat?(tradeDiscount>0?r2(subtotal*vatPct/100):r2(grossBefore-legacyTradeDiscount-base)):0;
+  // #1 تصحيح: صيغة ضريبة موحّدة = subtotal × vat%، نفس النتيجة بغض النظر عن وجود خصم تجاري
+  const tax=applyVat?r2(subtotal*vatPct/100):0;
   const discount=applyProfitTax?r2(subtotal*profitTaxPct/100):0;
-  return {subtotal,tax,discount,total:r2(subtotal+tax-discount),buyTotal:r2(w*bp),tradeDiscount:r2(legacyTradeDiscount+tradeDiscount),grossBefore};
+  // #1 تصحيح: الـlegacy بالضريبة والـحديث قبل الضريبة — نحوّل الـlegacy لـex-VAT قبل الجمع
+  const legacyExVat=applyVat?r2(legacyTradeDiscount/(1+vatPct/100)):legacyTradeDiscount;
+  return {subtotal,tax,discount,total:r2(subtotal+tax-discount),buyTotal:r2(w*bp),tradeDiscount:r2(legacyExVat+tradeDiscount),grossBefore};
 }
 function opts(list,sel,ph){
   const l=sel&&!list.includes(sel)?[...list,sel]:list;
@@ -26600,13 +26632,24 @@ function supGroup(L,key){
 // إجماليات الكمية/الوزن لمجموعة سطور توريد بعد توحيد الوحدة (الوحدة المستخدمة في أغلب الأصناف)،
 // وكمية التوريد بتتاخد من أمر البيع نفسه (لأن كل بوليصة بتشيل كمية الأمر الكاملة في supplyQty فجمعها بيكرّرها)
 function supQtyTotals(lines){
-  const bfOf=it=>{ try{ const f=Number(iuBasePerDefaultUnit(it.diameter)); return Number.isFinite(f)&&f>0?f:1; }catch(_){ return 1; } };
+  // #8 تصحيح: نستخدم snapshot الوحدة المحفوظ على السطر (it.unitFactor / it.unitName) أولاً
+  // لو مش موجود (سطر قديم جدًا)، نرجع للـsettings — ده يحمي التقارير القديمة لو الإعدادات اتغيّرت
+  const bfOf=it=>{
+    const snap=Number(it&&it.unitFactor);
+    if(Number.isFinite(snap)&&snap>0) return snap;
+    try{ const f=Number(iuBasePerDefaultUnit(it.diameter)); return Number.isFinite(f)&&f>0?f:1; }catch(_){ return 1; }
+  };
   // الكمية المخزّنة دايمًا بالوحدة الافتراضية للصنف، فالمفتاح هو اسم الوحدة الافتراضية:
-  // أصناف وحدتها الافتراضية «طن» بتتجمع زي ما هي حتى لو وحدتها الأساسية مختلفة (كجم / كيس)، والتحويل بالمعامل بس لو اسم الوحدة اختلف
-  const nameOf=it=>{ try{ return String((typeof policyUnitName==="function"&&policyUnitName(it))||iuDefaultUnitName(it.diameter)||it.unitName||"").trim(); }catch(_){ return String(it.unitName||"").trim(); } };   // وحدة السطر زي ما جاية من البوليصة الأول
+  // #8 اسم الوحدة المحفوظ على السطر أولاً، ثم الـsettings كـfallback
+  const nameOf=it=>{
+    const snap=String(it&&it.unitName||"").trim();
+    if(snap) return snap;
+    try{ return String((typeof policyUnitName==="function"&&policyUnitName(it))||iuDefaultUnitName(it.diameter)||"").trim(); }catch(_){ return ""; }
+  };
   const keyOf=it=>nameOf(it)||("#"+bfOf(it));
   const m=new Map(), names=new Set();
-  lines.forEach(({s,it})=>{ const k=keyOf(it), o=m.get(k)||{w:0,n:0,name:"",f:bfOf(it)}; o.w+=(s&&s.isReturn?-1:1)*Math.abs(+it.actualWeight||+it.supplyQty||0)*bfOf(it); o.n++; if(!o.name) o.name=nameOf(it); m.set(k,o); const nn=nameOf(it); if(nn) names.add(nn); });
+  // #3 تصحيح: نستخدم actualWeight فقط. لو مفيش وزن فعلي = 0، مش بديل لـsupplyQty (يخلط metric الطلب بالفعلي)
+  lines.forEach(({s,it})=>{ const k=keyOf(it), o=m.get(k)||{w:0,n:0,name:"",f:bfOf(it)}; o.w+=(s&&s.isReturn?-1:1)*Math.abs(+it.actualWeight||0)*bfOf(it); o.n++; if(!o.name) o.name=nameOf(it); m.set(k,o); const nn=nameOf(it); if(nn) names.add(nn); });
   let ref=1,refKey="",bw=-1,bn=-1,unit=""; m.forEach((o,k)=>{ if(o.w>bw||(o.w===bw&&o.n>bn)){ ref=o.f; refKey=k; bw=o.w; bn=o.n; unit=o.name; } });
   const scOf=it=>keyOf(it)===refKey?1:bfOf(it)/ref;
   let w=0; const orders=new Map();
@@ -27825,6 +27868,8 @@ function renderSupplyGrouped(L){
     if(g.so&&Array.isArray(g.so.items)&&g.so.items.length){ g.totals.sq=g.so.items.reduce((n,x)=>{ const r=parseFloat(String(x.qty??'').replace(',','.')); return n+(Number.isFinite(r)?r*_kOf(x):0); },0); }
     else if(g._sqMax){ g.totals.sq=Object.values(g._sqMax).reduce((n,v)=>n+v,0); }
     g.totals.sq=Math.round(g.totals.sq*1000)/1000; g.totals.w=Math.round(g.totals.w*1000)/1000;
+    // #4 إظهار over-supply: لو الوزن الفعلي أكبر من كمية التوريد، نحفظ الفرق للعرض
+    g.overSupply=g.totals.w>g.totals.sq+0.0005?Math.round((g.totals.w-g.totals.sq)*1000)/1000:0;
     { const _un=new Set(); g.items.forEach(({it})=>{ let n=""; try{ n=policyUnitName(it)||it.unitName||iuDefaultUnitName(it.diameter)||""; }catch(_){ n=it.unitName||""; } if(n) _un.add(String(n).trim()); }); g.unitNames=[..._un]; }
     g.orderNo=g.so?.orderNo || g.items[0]?.s.saleOrderNo || "";
     // 30c: مخزن صف التجميع ييجي من البوالص نفسها الأول (المخزن الفعلي للوارد)، وبعدين من أمر البيع، وبعدين الافتراضي
@@ -27841,8 +27886,13 @@ function renderSupplyGrouped(L){
     }
     // المسدد = مجموع التسكينات (allocations) المخصّصة لهذا الأمر تحديدًا، مش إجمالي تحصيلات العميل
     const paid=(g.orderNo||g.so)?allocList.reduce((n,a)=>n+(txAllocMatches(a,g.so,g.orderNo)?(+a.amount||0):0),0):0;
-    g.customerPaid=r2(paid); g.remaining=Math.max(0,r2(g.totals.total-paid));
-    g.collectionStatus=g.totals.total>0.005&&paid>=g.totals.total-0.005?"collected":paid>0.005?"partial":"pending";
+    // #5 إظهار over-payment: remaining ممكن يكون سالب (فائض) بدل إخفائه بـmax(0, ...)
+    g.customerPaid=r2(paid); g.remaining=r2(g.totals.total-paid); g.overpaid=g.remaining<-0.005?r2(-g.remaining):0;
+    // #6 حالة التحصيل للمرتجعات والصفر: لو الإجمالي صفر أو سالب، الحالة "متوازن"
+    g.collectionStatus=Math.abs(g.totals.total)<=0.005?"collected"
+                      :g.totals.total<-0.005?(paid<0?"collected":"pending")
+                      :paid>=g.totals.total-0.005?(paid>g.totals.total+0.005?"overpaid":"collected")
+                      :paid>0.005?"partial":"pending";
     g.payment=supGroupedPaymentInfo(g.items,g.orderNo);
   });
   // الفلاتر الإضافية تخص شاشة التجميع فقط، ولا تغيّر العرض العادي أو حسابات التوريد.
@@ -27883,10 +27933,10 @@ function renderSupplyGrouped(L){
       <td>${escapeHtml(g.company||"—")}</td><td>${escapeHtml(g.site||"—")}</td>
       <td>${g.warehouse?escapeHtml(String(g.warehouse.code||""))+" — "+escapeHtml(g.warehouse.name||""):'<span class="muted">غير محدد</span>'}</td>
       <td class="num"><bdi dir="ltr">${escapeHtml(String(g.stockAccountCode||"—"))}</bdi></td>
-      <td class="num">${fmt(totals.sq,3)}</td><td class="num"><strong>${fmt(totals.w,3)}</strong></td>
+      <td class="num">${fmt(totals.sq,3)}</td><td class="num"><strong>${fmt(totals.w,3)}</strong>${g.overSupply>0?`<br><small style="color:#7c3aed;font-weight:700" title="الوزن الموَرَّد أكبر من كمية الأمر بـ ${fmt(g.overSupply,3)}">+${fmt(g.overSupply,3)} فائض</small>`:""}</td>
       <td>${g.unitNames.length===1?escapeHtml(g.unitNames[0]):g.unitNames.length>1?`<span style="color:#dc2626;font-weight:800" title="وحدات مختلفة على البوالص: ${escapeAttr(g.unitNames.join(' / '))}">—</span>`:'<span class="muted">—</span>'}</td>
       ${SB?`<td class="num sup-money">${fmt(totals.buy)}</td>`:""}
-      ${SS?`<td class="num sup-money">${fmt(totals.sub)}</td><td class="num sup-money">${fmt(totals.tax)}</td><td class="num sup-money">${fmt(totals.dis)}</td><td class="num sup-money"><strong style="color:var(--gold-text)">${fmt(totals.total)}</strong></td><td class="num sup-money">${fmt(g.customerPaid)}</td><td class="num sup-money"><strong style="color:${g.remaining>0.005?'#b91c1c':'#166534'}">${fmt(g.remaining)}</strong></td><td>${g.collectionStatus==="collected"?'<span class="chip" style="background:#dcfce7;color:#166534">محصّل</span>':g.collectionStatus==="partial"?'<span class="chip" style="background:#fef3c7;color:#92400e">جزئي</span>':'<span class="chip" style="background:#fee2e2;color:#991b1b">لم يُحصّل</span>'}</td>`:""}
+      ${SS?`<td class="num sup-money">${fmt(totals.sub)}</td><td class="num sup-money">${fmt(totals.tax)}</td><td class="num sup-money">${fmt(totals.dis)}</td><td class="num sup-money"><strong style="color:var(--gold-text)">${fmt(totals.total)}</strong></td><td class="num sup-money">${fmt(g.customerPaid)}</td><td class="num sup-money"><strong style="color:${g.remaining>0.005?'#b91c1c':g.remaining<-0.005?'#7c3aed':'#166534'}" title="${g.remaining<-0.005?'العميل دفع فائض بقيمة '+fmt(-g.remaining):g.remaining>0.005?'المتبقي على العميل':'مسدد بالكامل'}">${fmt(g.remaining)}</strong></td><td>${g.collectionStatus==="collected"?'<span class="chip" style="background:#dcfce7;color:#166534">محصّل</span>':g.collectionStatus==="overpaid"?'<span class="chip" style="background:#ede9fe;color:#5b21b6" title="فائض سداد">فائض</span>':g.collectionStatus==="partial"?'<span class="chip" style="background:#fef3c7;color:#92400e">جزئي</span>':'<span class="chip" style="background:#fee2e2;color:#991b1b">لم يُحصّل</span>'}</td>`:""}
       <td class="sup-post-td">${supPostPillHtml(g)}</td>
       <td>${g.so?.closed?'<span class="chip warn">مقفول</span>':'—'}</td>
       <td class="sup-act-td"><div class="td-actions" style="flex-wrap:nowrap;min-width:max-content">
@@ -51248,7 +51298,14 @@ body:not(#_) #content:has(section.dx){background:#f3f5f9}
 /* فلاتر حالة التسوية جوه صندوق التابات (بدل صف لوحده فوق الجدول) */
 .supply-page .sup-stk-slot{display:none}
 .supply-page .sup-stk-slot:not(:empty){display:flex;align-items:center;flex:0 0 auto;margin-inline-start:auto;padding-inline-start:10px;border-inline-start:1px solid #e1e6ef}
-.supply-page .sup-stk-slot .sup-qbar{margin:0;gap:5px;flex-wrap:nowrap}
+.supply-page .sup-stk-slot .sup-qbar{margin:0;gap:4px;flex-wrap:nowrap}
+.supply-page .sup-stk-slot .sup-qchip{padding:4px 6px 4px 10px;font-size:11.5px;gap:5px}
+.supply-page .sup-stk-slot .sup-qchip b{min-width:20px;padding:0 6px;font-size:11px}
+.supply-page .sup-stk-slot .sup-settle-all{padding:4px 10px;font-size:11.5px;white-space:nowrap}
+@media(min-width:900px){
+  .supply-page>.supply-tabs{flex-wrap:nowrap!important;overflow-x:auto}
+  .supply-page>.supply-tabs .supply-tab{flex:0 0 auto}
+}
 .supply-page .sup-stk-slot .sup-qchip{gap:6px;padding:3px 4px 3px 10px;font-size:12px;white-space:nowrap}
 .supply-page .sup-stk-slot .sup-qchip b{min-width:20px;padding:0 6px;font-size:11px}
 @media(min-width:901px){
