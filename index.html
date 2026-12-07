@@ -52319,18 +52319,71 @@ input[type=checkbox],input[type=radio]{accent-color:var(--gold)!important}
     if(!faCan('add'))return toast('لا تملك صلاحية التعديل','err');
     const a=(faData.assets||[]).find(x=>x.id===id);if(!a)return;
     if(!isDraft(a))return toast('التعديل متاح لمسودات الشراء فقط','err');
-    const f=(l,inner)=>`<div class="fa2-f"><label>${l}</label>${inner}</div>`;
+    /* تعديل inline: نستبدل محتوى الـinfo pane في البطاقة المفتوحة بحقول قابلة للتعديل
+       وأزرار footer بـحفظ/إلغاء. لو مفيش بطاقة مفتوحة نفتحها الأول ثم نكرر. */
+    const pane=document.querySelector('#modalBackdrop .fa3-pane[data-p="info"]');
+    const ft=document.querySelector('#modalBackdrop .mfoot');
+    if(!pane||!ft){
+      /* البطاقة مش مفتوحة — افتحها ثم خش في وضع التعديل */
+      try{ fa3Card(id); }catch(_){}
+      setTimeout(()=>{ try{ window.fa3EditForm(id); }catch(_){} },50);
+      return;
+    }
+    /* نحوّل التاب للـinfo علشان المستخدم يشوف التعديل */
+    try{
+      document.querySelectorAll('#modalBackdrop .fa3-tabs button').forEach(b=>b.classList.toggle('on',b.dataset.t==='info'));
+      document.querySelectorAll('#modalBackdrop .fa3-pane').forEach(p=>p.classList.toggle('on',p.dataset.p==='info'));
+    }catch(_){}
+    /* حفظ محتوى الـpane الأصلي قبل التعديل علشان نقدر نرجّعه عند الإلغاء */
+    if(!pane.hasAttribute('data-original-html')){
+      pane.setAttribute('data-original-html',pane.innerHTML);
+    }
+    const f=(l,inner)=>`<div class="fa2-f" style="display:flex;flex-direction:column;gap:4px"><label style="font-size:11px;color:#555;font-weight:700">${l}</label>${inner}</div>`;
     const inp=(i,v,ty,ex)=>`<input class="inp" id="fa3E_${i}" type="${ty||'text'}" value="${esc(v==null?'':v)}" ${ex||''}>`;
-    const html=`<div class="fa2-grid">${f('اسم الأصل *',inp('name',a.name))}${f('الشرح',inp('desc',a.description))}
-      ${f('مركز التكلفة',`<select class="inp" id="fa3E_cc">${faCcOpts()}</select>`)}${f('المورد',inp('sup',a.supplier))}
-      ${f('تاريخ الشراء',inp('pd',String(a.purchaseDate||'').slice(0,10),'date'))}${f('تاريخ الجاهزية للاستخدام',inp('rd',String(a.readyDate||'').slice(0,10),'date'))}
-      ${f('تكلفة الأصل *'+(faHasTax(a)?' (بعد الضرائب — للتعديل استخدم تاب «ضرائب على الأصل»)':''),inp('cost',a.cost,'number','min="0" step="0.01"'+(faHasTax(a)?' readonly':'')))}${f('القيمة التخريدية',inp('res',a.residual,'number','min="0" step="0.01"'))}
-      ${f('العمر الإنتاجي (سنوات) *',inp('life',a.life,'number','min="0.01" step="0.01"'))}</div>
-      <p class="muted" style="margin-top:8px">النوع والهيكل الإداري لا يتغيّرا بعد التسجيل. لتغييرهم احذف المسودة وسجّلها من جديد.</p>`;
-    try{closeModal();}catch(e){}
-    openModal('✎ تعديل مسودة الأصل — '+esc(a.no),html,()=>{fa3SaveEdit(id);return false;});modalWide();
-    try{const ft=document.querySelector('#modalBackdrop .mfoot');if(ft&&!document.getElementById('fa3CancelEdit')){const cb=document.createElement('button');cb.type='button';cb.className='btn ghost';cb.id='fa3CancelEdit';cb.textContent='↩ إلغاء التعديل';cb.onclick=()=>fa3Card(id);ft.insertBefore(cb,ft.firstChild);}}catch(e){}
+    pane.innerHTML=`<div class="fa3-edit-inline" style="padding:14px;background:#fffbea;border:1.5px solid #e6c36b;border-radius:10px">
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;padding-bottom:10px;border-bottom:1.5px solid #e6c36b">
+        <span style="font-size:18px">✎</span>
+        <h4 style="margin:0;color:#946500;font-weight:900">وضع تعديل مسودة الأصل — ${esc(a.no)}</h4>
+      </div>
+      <div class="fa2-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px">
+        ${f('اسم الأصل *',inp('name',a.name))}${f('الشرح',inp('desc',a.description))}
+        ${f('مركز التكلفة',`<select class="inp" id="fa3E_cc">${faCcOpts()}</select>`)}${f('المورد',inp('sup',a.supplier))}
+        ${f('تاريخ الشراء',inp('pd',String(a.purchaseDate||'').slice(0,10),'date'))}${f('تاريخ الجاهزية للاستخدام',inp('rd',String(a.readyDate||'').slice(0,10),'date'))}
+        ${f('تكلفة الأصل *'+(faHasTax(a)?' (بعد الضرائب — للتعديل استخدم تاب «ضرائب على الأصل»)':''),inp('cost',a.cost,'number','min="0" step="0.01"'+(faHasTax(a)?' readonly':'')))}${f('القيمة التخريدية',inp('res',a.residual,'number','min="0" step="0.01"'))}
+        ${f('العمر الإنتاجي (سنوات) *',inp('life',a.life,'number','min="0.01" step="0.01"'))}
+      </div>
+      <p class="muted" style="margin:10px 0 0;font-size:11.5px">النوع والهيكل الإداري لا يتغيّرا بعد التسجيل. لتغييرهم احذف المسودة وسجّلها من جديد.</p>
+    </div>`;
     const cc=document.getElementById('fa3E_cc');if(cc)cc.value=a.costCenter||'';
+    /* حفظ الـfooter الأصلي وتبديله بأزرار الحفظ/الإلغاء */
+    if(!ft.hasAttribute('data-original-html')){
+      ft.setAttribute('data-original-html',ft.innerHTML);
+    }
+    ft.innerHTML=`<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;width:100%">
+      <button class="btn primary" onclick="fa3SaveEdit('${esc(a.id)}')">💾 حفظ التعديل</button>
+      <button class="btn ghost" onclick="fa3CancelInlineEdit('${esc(a.id)}')">↩ إلغاء التعديل</button>
+      <div style="margin-inline-start:auto">
+        <button class="btn ghost" onclick="closeModal()">إغلاق البطاقة</button>
+      </div>
+    </div>`;
+    /* لو فيه تركيز للـfocus نحطه على الحقل الأول */
+    try{ document.getElementById('fa3E_name')?.focus(); }catch(_){}
+  };
+  /* إلغاء التعديل inline: نرجّع الـpane والـfooter للحالة الأصلية */
+  window.fa3CancelInlineEdit=id=>{
+    const pane=document.querySelector('#modalBackdrop .fa3-pane[data-p="info"]');
+    const ft=document.querySelector('#modalBackdrop .mfoot');
+    if(pane&&pane.hasAttribute('data-original-html')){
+      pane.innerHTML=pane.getAttribute('data-original-html');
+      pane.removeAttribute('data-original-html');
+    }
+    if(ft&&ft.hasAttribute('data-original-html')){
+      ft.innerHTML=ft.getAttribute('data-original-html');
+      ft.removeAttribute('data-original-html');
+    }else{
+      /* fallback — أعد فتح البطاقة */
+      try{ fa3Card(id); }catch(_){}
+    }
   };
   async function saveEditImpl(id){
     const a=(faData.assets||[]).find(x=>x.id===id);if(!a||!isDraft(a))return;
@@ -52343,7 +52396,11 @@ input[type=checkbox],input[type=radio]{accent-color:var(--gold)!important}
       const u=await sb.from(FA_DB.asset).update(payload).eq('id',id).eq('posting_status','unposted').select('id');
       if(u.error)throw u.error;
       if(!u.data||!u.data.length)throw new Error('لم يُحدَّث أي سجل — الأصل ليس مسودة أو لا تملك صلاحية تعديل الجدول');
-      try{closeModal();}catch(e){}
+      /* نظّف وضع التعديل الـinline قبل إعادة الرسم */
+      const pane=document.querySelector('#modalBackdrop .fa3-pane[data-p="info"]');
+      const ft=document.querySelector('#modalBackdrop .mfoot');
+      if(pane) pane.removeAttribute('data-original-html');
+      if(ft) ft.removeAttribute('data-original-html');
       await faRefreshAll();toast('تم تعديل المسودة','ok');fa3Card(id);
     }catch(e){toast('تعذر التعديل: '+faRpcMsg(e),'err');}
   }
