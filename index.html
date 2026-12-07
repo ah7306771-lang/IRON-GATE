@@ -26114,6 +26114,31 @@ async function persistPolicySnapshotForMovement(rec){
       throw ins.error;
     }
   }
+  /* مزامنة مخزن الحركات مع مخزن البوليصة المحفوظ.
+     لو البوليصة اتعدّلت وفيها حركات مخزون على مخزن مختلف، بنحدّثها للمخزن الجديد.
+     الشرط الوحيد إن البوليصة لسه مش متسوّاة كاملاً (receipt + issue متطابقين). */
+  try{
+    const newWh=String(rec.warehouseId||rec.warehouse_id||"");
+    if(newWh){
+      const q=await sb.from("inventory_movements")
+        .select("id,warehouse_id,movement_type,line_no,qty")
+        .eq("source_type","policy")
+        .eq("source_id",String(rec.id));
+      if(!q.error && (q.data||[]).length){
+        const mism=(q.data||[]).filter(m=>String(m.warehouse_id||"")!==newWh);
+        if(mism.length){
+          const up=await sb.from("inventory_movements")
+            .update({warehouse_id:newWh})
+            .eq("source_type","policy")
+            .eq("source_id",String(rec.id));
+          if(up.error) throw new Error("فشل تحديث مخزن الحركات: "+(up.error.message||up.error));
+          try{ console.info("مزامنة مخزن الحركات: "+mism.length+" حركة اتحدّثت للمخزن الجديد "+newWh+" (بوليصة "+rec.id+")"); }catch(_){}
+        }
+      }
+    }
+  }catch(syncErr){
+    throw syncErr;
+  }
 }
 // (غير مستخدمة) — كان بيحاول يكتب صف حقيقي في جدول فواتير المشتريات؛ اتشال لأن الظهور بقى مرآة قراءة فقط من pmInvoices زي «بيع وشراء»
 async function igPurMirrorInvoice(rec){
@@ -27936,7 +27961,47 @@ async function supPostAccounts(key,kind="purchase"){
   kind=kind==="sales"?"sales":"purchase";
   const c=supPostCollect(key);
   if(!c.orderNo) return toast("الأمر ده مش مربوط برقم أمر بيع","err");
-  if(kind==="purchase"&&!window.supPostMap[c.orderNo+"|purchase"]){ const zm=supPurchaseZeroMsg(c); if(zm){ try{ _igDialog({title:"⚠ لا يمكن ترحيل المشتريات",msg:zm,ok:"حسنًا",single:true}); }catch(e){ toast(zm,"err"); } return; } }
+  /* شرط صارم للطرفين (مبيعات ومشتريات): الأمر لازم يكون متسوّى مخزنياً بالكامل.
+     لكل بوليصة في الأمر لازم يكون فيه وارد ومنصرف متطابقين. غير كده بيتـرفض الترحيل. */
+  if(kind==="sales"&&!window.supPostMap[c.orderNo+"|sales"]){
+    const pols=c.policies?[...c.policies.values()]:[];
+    const unsettled=[];
+    for(const sh of pols){
+      try{
+        const st=(typeof invPendInfo==="function")?invPendInfo(sh):null;
+        if(st&&st.mode==="both"&&(!st.r||!st.i)){
+          unsettled.push({no:sh.policyNo||sh.id,r:st.r,i:st.i});
+        }
+      }catch(_){}
+    }
+    if(unsettled.length){
+      const lines=unsettled.slice(0,6).map(x=>"• بوليصة "+x.no+" — "+(!x.r&&!x.i?"بدون وارد ومنصرف":!x.r?"بدون وارد":"بدون منصرف")).join("\n");
+      const more=unsettled.length>6?"\n… و "+(unsettled.length-6)+" بوليصة أخرى":"";
+      const msg="لا يمكن ترحيل المبيعات للأمر "+c.orderNo+" قبل تسويته مخزنياً بالكامل.\n\nالبوالص الناقصة:\n"+lines+more+"\n\nسوّي الأمر من: المخزون ← تقارير المخزون ← البوالص غير المسوّاة، ثم أعد المحاولة.";
+      try{ _igDialog({title:"⚠ لا يمكن ترحيل المبيعات — الأمر غير مُسوَّى",msg,ok:"حسنًا",single:true,danger:true}); }catch(e){ toast(msg,"err"); }
+      return;
+    }
+  }
+  if(kind==="purchase"&&!window.supPostMap[c.orderNo+"|purchase"]){
+    const pols=c.policies?[...c.policies.values()]:[];
+    const unsettled=[];
+    for(const sh of pols){
+      try{
+        const st=(typeof invPendInfo==="function")?invPendInfo(sh):null;
+        if(st&&st.mode==="both"&&(!st.r||!st.i)){
+          unsettled.push({no:sh.policyNo||sh.id,r:st.r,i:st.i});
+        }
+      }catch(_){}
+    }
+    if(unsettled.length){
+      const lines=unsettled.slice(0,6).map(x=>"• بوليصة "+x.no+" — "+(!x.r&&!x.i?"بدون وارد ومنصرف":!x.r?"بدون وارد":"بدون منصرف")).join("\n");
+      const more=unsettled.length>6?"\n… و "+(unsettled.length-6)+" بوليصة أخرى":"";
+      const msg="لا يمكن ترحيل المشتريات للأمر "+c.orderNo+" قبل تسويته مخزنياً بالكامل.\n\nالبوالص الناقصة:\n"+lines+more+"\n\nسوّي الأمر من: المخزون ← تقارير المخزون ← البوالص غير المسوّاة، ثم أعد المحاولة.";
+      try{ _igDialog({title:"⚠ لا يمكن ترحيل المشتريات — الأمر غير مُسوَّى",msg,ok:"حسنًا",single:true,danger:true}); }catch(e){ toast(msg,"err"); }
+      return;
+    }
+    const zm=supPurchaseZeroMsg(c); if(zm){ try{ _igDialog({title:"⚠ لا يمكن ترحيل المشتريات",msg:zm,ok:"حسنًا",single:true}); }catch(e){ toast(zm,"err"); } return; }
+  }
   // Validation مُبكّر لمؤشرات GL: قولي بالضبط أي مؤشر ناقص قبل ما تحاول ترحّل
   try{ await glIndicatorsSync(true); }catch(e){}
   const _ind0 = window.glIndicators||{};
@@ -51383,7 +51448,7 @@ function faPreviewDep(){const from=document.getElementById('faDepFrom').value,to
  document.getElementById('faDepResult').innerHTML=`<p><b>إجمالي معاينة الإهلاك: ${f(total)}</b></p>${notes.length?`<div class="alert warn" style="margin:8px 0">${notes.map(n=>'• '+n).join('<br>')}</div>`:''}<div class="tbl-wrap"><table><thead><tr><th>الأصل</th><th>يبدأ من</th><th>الأيام</th><th>إهلاك الفترة</th></tr></thead><tbody>${rows.map(x=>`<tr><td>${faEsc(x.a.no)} — ${faEsc(x.a.name)}</td><td>${faEsc(x.start)}</td><td>${x.days}</td><td>${f(x.amount)}</td></tr>`).join('')||'<tr><td colspan="4">لا توجد أصول مستحقة للإهلاك في الفترة</td></tr>'}</tbody></table></div>`;}
 
 // ---- ترحيل الإهلاك واعتماد مسودات الشراء (تنادي دوال fa_* الموجودة في قاعدة البيانات)
-const faIsUnposted=a=>a.kind==='new'&&!a.purchaseEntryId;
+const faIsUnposted=a=>a.kind==='new'&&(!a.purchaseEntryId||a.postingStatus==='reversed'||a.postingStatus==='unposted');
 const FA_PAYM={accounts:'حسابات',credit:'آجل',cash:'نقداً',bank_transfer:'تحويل بنكي',cheque:'شيك'};
 const FA_RUNST={posted:'مُرحّل',reversed:'معكوس',draft:'مسودة'};
 const FA_ERR={FA_POST_PERMISSION_REQUIRED:'لا تملك صلاحية الترحيل',FA_ADD_PERMISSION_REQUIRED:'لا تملك صلاحية الإضافة',FA_REVERSE_PERMISSION_REQUIRED:'لا تملك صلاحية العكس'};
@@ -52299,22 +52364,27 @@ input[type=checkbox],input[type=radio]{accent-color:var(--gold)!important}
       else toast('تعذر الترحيل: '+faRpcMsg(e),'err');}
   }
   window.fa3Unpost=id=>faGuard(async()=>{
-    if(!faCan('reverse'))return toast('لا تملك صلاحية العكس','err');
+    if(!faCan('reverse'))return toast('لا تملك صلاحية إلغاء الترحيل','err');
     const a=(faData.assets||[]).find(x=>x.id===id);if(!a||isDraft(a)||a.kind==='opening')return;
     const runs=new Map((faData.runs||[]).map(r=>[r.id,r]));
     const hasDep=(faData.lines||[]).some(l=>{if(l.asset_id!==a.id)return false;const r=runs.get(lineRun(l));return !r||r.status==='posted';});
     if(hasDep)return toast('لا يمكن إلغاء ترحيل الشراء: على الأصل إهلاك مُرحَّل. اعكس الإهلاك أولاً','err');
-    const jr=faSetVal('buy');if(!jr)return toast('حدد يومية الشراء في إعدادات الأصول أولاً','err');
-    const dt=await askPrompt('تاريخ القيد العكسي (YYYY-MM-DD) — يجب أن يقع في فترة مفتوحة',faToday());if(!dt)return;if(!faIsoDate(dt))return toast('صيغة التاريخ غير صحيحة','err');
-    const why=await askPrompt('سبب إلغاء الترحيل','إلغاء ترحيل للتعديل');if(!why||!String(why).trim())return;
-    const ok=await askConfirm('إلغاء ترحيل شراء الأصل '+a.no+'؟\nسيتم إنشاء قيد عكسي، ثم يرجع الأصل مسودة للتعديل.',{title:'إلغاء الترحيل',ok:'نعم، ألغِ',cancel:'رجوع',danger:true});if(!ok)return;
+    const hasEv=(faData.events||[]).some(e=>e.asset_id===a.id&&e.status==='posted');
+    if(hasEv)return toast('لا يمكن إلغاء ترحيل الشراء: على الأصل إضافات/تحسينات/استبعاد مُرحَّل. اعكسها أولاً','err');
+    const ok=await askConfirm('إلغاء ترحيل شراء الأصل '+a.no+'؟\nسيتم حذف قيد الشراء نهائياً من اليومية، ويرجع الأصل مسودة قابلة للتعديل وإعادة الترحيل. لا يتم إنشاء قيد عكسي.',{title:'إلغاء الترحيل',ok:'نعم، احذف القيد',cancel:'رجوع',danger:true});if(!ok)return;
     try{
-      const r=await sb.rpc('fa_reverse_source',{p_source_type:'purchase',p_source_id:id,p_reversal_date:String(dt).trim(),p_journal_id:jr,p_reason:String(why).trim()});
-      if(r.error)throw r.error;
+      const r=await sb.rpc('fa_unpost_asset_purchase',{p_asset_id:id});
+      if(r.error){
+        const em=String(r.error.message||r.error);
+        if(/Could not find the function|schema cache/i.test(em)){
+          throw new Error('دالة fa_unpost_asset_purchase مش موجودة على Supabase بعد — شغّل ملف fa_unpost_asset_purchase.sql على SQL Editor ثم أعد المحاولة');
+        }
+        throw r.error;
+      }
       await faRefreshAll();
       const b=(faData.assets||[]).find(x=>x.id===id);
-      if(b&&isDraft(b)){try{closeModal();}catch(e){}toast('تم إلغاء الترحيل — الأصل الآن مسودة ويمكن تعديله','ok');fa3Card(id);}
-      else toast('تم إنشاء القيد العكسي لكن حالة الأصل لم تتحول لمسودة: راجع الأصل '+a.no+' قبل أي إجراء','err');
+      if(b&&isDraft(b)){try{closeModal();}catch(e){}toast('تم إلغاء ترحيل القيد — الأصل الآن مسودة ويمكن تعديله','ok');fa3Card(id);}
+      else toast('تم إلغاء ترحيل القيد لكن حالة الأصل لم تتحول لمسودة: راجع الأصل '+a.no+' قبل أي إجراء','err');
     }catch(e){
       try{await faRefreshAll();}catch(_){}
       toast('تعذر إلغاء الترحيل: '+faRpcMsg(e),'err');
@@ -67542,6 +67612,11 @@ html body aside nav .navsub{overflow:visible!important}
    }
    if(/schema cache|relation\s+".*"\s+does not exist/i.test(em)&&!/posting already exists/i.test(em)){
      const em2='خلل في بنية قاعدة البيانات: جدول أو عمود مش موجود في Supabase. راجع آخر ملفات SQL لم تُشغَّل بعد (ig_v* أو IRONGATE-*).\n\nرسالة السيرفر الأصلية:\n'+em;
+     if(!silent)toast(em2,'err');return {ok:false,error:em2};
+   }
+   /* تشخيص صريح لخطأ عدم تطابق البوليصة مع حركات المخزون: نعرض الـwarehouse اللي اتبعت للـRPC */
+   if(/not completely settled/i.test(em)){
+     const em2='السيرفر رفض الترحيل لأن حركات مخزون البوليصة مش مطابقة لبيانات السطر.\n\nالـwarehouse اللي اتبعت للـRPC: '+String(warehouse||'(فاضي)')+'\n\nلو الحركات في Supabase مسجلة في مخزن مختلف، فده سبب الخطأ. افتح البوليصة وتأكد من المخزن المحفوظ عليها.\n\nرسالة السيرفر الأصلية:\n'+em;
      if(!silent)toast(em2,'err');return {ok:false,error:em2};
    }
    /* 29al: رسالة السيرفر الإنجليزي «Purchase posting already exists» → رسالة عربي واضحة برقم القيد وحالته، من غير ما نغيّر أي داتا */
