@@ -35626,7 +35626,8 @@ function igSearchableSelect(sel,opts){
   inp.placeholder=opts.placeholder||"🔍 اكتب للبحث أو اختر…"; inp.style.cssText=sel.getAttribute("style")||"";
   inp.style.width="100%"; inp.style.boxSizing="border-box";
   const panel=document.createElement("div"); panel.className="ss-panel";
-  panel.style.cssText="display:none;position:absolute;top:100%;right:0;left:0;z-index:2000;margin-top:3px;background:#fff;border:1px solid #c99724;border-radius:10px;box-shadow:0 10px 28px rgba(15,30,60,.22);max-height:260px;overflow-y:auto";
+  /* gz53: القايمة عائمة على مستوى الشاشة (fixed) — مفيش قص جوه المودال، والموضع بيتحسب وقت الفتح */
+  panel.style.cssText="display:none;position:fixed;top:0;left:0;right:auto;z-index:100060;margin:0;background:#fff;border:1px solid #c99724;border-radius:10px;box-shadow:0 14px 34px rgba(15,30,60,.28);max-height:260px;overflow-y:auto;overscroll-behavior:contain";
   sel.style.display="none"; sel.parentNode.insertBefore(wrap,sel); wrap.appendChild(inp); wrap.appendChild(panel); wrap.appendChild(sel);
   let items=[],active=-1,open=false;
   const labelOf=()=>{const o=sel.options[sel.selectedIndex]; return (o&&o.value)?o.textContent.trim():"";};
@@ -35635,9 +35636,46 @@ function igSearchableSelect(sel,opts){
     const nq=norm(q);
     items=[...sel.options].filter(o=>o.value&&(!nq||norm(o.textContent).includes(nq)));
     panel.innerHTML=items.length?items.map((o,i)=>`<div class="ss-opt" data-i="${i}" style="padding:9px 12px;cursor:pointer;font-size:13px;font-weight:${o.value===sel.value?800:600};color:#1f2937;border-bottom:1px solid #f1f5f9;${o.value===sel.value?'background:#fff7df;':''}">${escapeHtml(o.textContent.trim())}</div>`).join(""):`<div style="padding:12px;text-align:center;color:#9ca3af;font-size:12px">لا توجد نتائج مطابقة</div>`;
-    active=items.length&&nq?0:-1; paint();
+    active=items.length&&nq?0:-1; paint(); try{ place(); }catch(_){ }
   };
   const paint=()=>{[...panel.querySelectorAll(".ss-opt")].forEach((d,i)=>{d.style.background=i===active?"#e8f0fb":(items[i]&&items[i].value===sel.value?"#fff7df":"");if(i===active)d.scrollIntoView({block:"nearest"});});};
+  /* gz53: تموضع القايمة بالنسبة للشاشة: عرضها = عرض الحقل بالظبط، تحت الحقل لو المساحة كفاية،
+     وإلا فوقه لو المساحة فوق أكبر، وإلا تتقص على أطول مساحة متاحة بسكرول داخلي (البند الأخير يوصل بالسكرول) */
+  const place=()=>{
+    if(!panel || panel.style.display==="none") return;
+    const r=inp.getBoundingClientRect();
+    const vw=Math.max(0,window.innerWidth||document.documentElement.clientWidth||0), vh=Math.max(0,window.innerHeight||document.documentElement.clientHeight||0);
+    if(!r.width||!vh) return;
+    const gap=4, pad=8;
+    let w=Math.max(120,Math.round(r.width));
+    let left=Math.round(r.left);
+    if(left+w>vw-pad) left=Math.max(pad,vw-pad-w);
+    if(left<pad) left=pad;
+    panel.style.width=w+"px"; panel.style.left=left+"px"; panel.style.right="auto";
+    panel.style.maxHeight="none";
+    const nat=Math.max(0,panel.scrollHeight);
+    const below=vh-r.bottom-gap-pad, above=r.top-gap-pad;
+    const want=Math.min(nat,360);
+    let up=false, maxH=want;
+    if(below>=want){ maxH=want; }
+    else if(above>=want){ up=true; maxH=want; }
+    else if(above>below){ up=true; maxH=Math.max(120,Math.min(nat,above)); }
+    else { maxH=Math.max(120,Math.min(nat,below)); }
+    maxH=Math.floor(maxH);
+    let h=Math.min(nat,maxH);
+    let top=up?(r.top-gap-h):(r.bottom+gap);
+    if(up){ /* لو فتحت فوق: متغطّيش عنوان المودال */
+      const mdl=inp.closest("#modalBackdrop .modal");
+      if(mdl){ const mr=mdl.getBoundingClientRect(), minTop=Math.max(pad,Math.round(mr.top)+6);
+        if(top<minTop){ const nh=r.top-gap-minTop;
+          if(nh>=140){ maxH=Math.floor(nh); h=Math.min(nat,maxH); top=minTop; } } }
+    }
+    if(top<pad) top=pad;
+    if(top+h>vh-pad) top=Math.max(pad,vh-pad-h);
+    panel.style.maxHeight=maxH+"px";
+    panel.style.top=Math.round(top)+"px";
+    panel.dataset.up=up?"1":"";
+  };
   const show=()=>{open=true;panel.style.display="block";build("");inp.select();};
   const hide=()=>{open=false;panel.style.display="none";syncText();};
   const pick=o=>{ sel.value=o.value; sel.dispatchEvent(new Event("change",{bubbles:true})); hide(); };
@@ -35653,6 +35691,9 @@ function igSearchableSelect(sel,opts){
   });
   panel.addEventListener("mousedown",e=>{ const d=e.target.closest(".ss-opt"); if(!d) return; e.preventDefault(); pick(items[+d.dataset.i]); });
   document.addEventListener("mousedown",e=>{ if(open&&!wrap.contains(e.target)) hide(); },true);
+  const _ssFollow=()=>{ if(!open) return; try{ const rr=inp.getBoundingClientRect(); if(!rr.width||rr.bottom<0||rr.top>(window.innerHeight||0)){ hide(); return; } place(); }catch(_){ } };
+  window.addEventListener("scroll",function(e){ if(e&&e.target===panel) return; _ssFollow(); },true);
+  window.addEventListener("resize",_ssFollow);
   sel.addEventListener("change",syncText);
   syncText();
   return inp;
@@ -44881,7 +44922,11 @@ function txKindApply(){
   show("tx_glTargetWrap",gl&&!window.__txAdjScreen);
   document.querySelectorAll(".tx-tgt-btn").forEach(b=>b.classList.toggle("on",b.dataset.target===(accounts?"accounts":"party")));
   show("tx_partyWrap",!accounts); show("tx_glWrap",gl&&!supp);
-  { const _akv=(($("tx_adjustmentKind")||{}).value)||"credit"; show("tx_allocBlock",!gl||(gl&&!accounts&&!supp&&((window.__txDir==="in"&&_akv==="credit")||(window.__txDir==="out"&&_akv==="debit")))); }
+  { const _akv=(($("tx_adjustmentKind")||{}).value)||"credit";
+    /* gz53: «طريقة السداد» تفضل ظاهرة في كل مسارات الطرف — نقدي / بنك / تحويل بنكي / تحويل لمورد —
+       وبتختفي بس في «تسوية على حسابات» بدون طرف (مفيش فواتير تتوزّع) أو في التسوية المدينة على العميل (مفيش توزيع) */
+    const _allocShow = !accounts && (!gl || supp || ((window.__txDir==="in"&&_akv==="credit")||(window.__txDir==="out"&&_akv==="debit")));
+    show("tx_allocBlock",_allocShow); }
   show("tx_glCounterWrap",gl&&!accounts); document.querySelectorAll(".tx-cnt-btn").forEach(b=>b.classList.toggle("on",b.dataset.counter===(supp?"supplier":"accounts")));
   if(accounts){ const ps=$("tx_party"); if(ps&&ps.value){ ps.value=""; } const si=$("tx_party_search"); if(si) si.value=""; }
   const isInDir=window.__txDir==="in";
