@@ -4033,11 +4033,11 @@ function renderSupplierWithdrawalsLater(){ try{ swRender(); }catch(e){} if(typeo
       }catch(_){}
       // حمّل المحادثة الخاصة باليوزر
       aiChatRender();
-      o.hidden=false; document.documentElement.style.overflow='hidden'; document.body.style.overflow='hidden';
+      o.hidden=false; try{ igScrollLock("aichat"); }catch(e){}
       aiChatFit();
       setTimeout(()=>{aiChatFit();const i=document.getElementById('aiChatInput');if(i)i.focus();},60);
     }
-    function aiChatClose(){const o=document.getElementById('aiChatOv');if(o)o.hidden=true; document.documentElement.style.overflow=''; document.body.style.overflow='';}
+    function aiChatClose(){const o=document.getElementById('aiChatOv');if(o)o.hidden=true; try{ igScrollUnlock("aichat"); }catch(e){}}
     function aiChatAppend(role,html){
       const body=document.getElementById('aiChatBody');if(!body)return null;
       const hint=body.querySelector('.aichat-hint');if(hint)hint.remove();
@@ -5263,10 +5263,50 @@ const SHARED_REALTIME_TABLES=[...Object.values(MASTER_TABLES).map(x=>x.t),"setti
 function hasPendingLocalChanges(){
   return changedKinds().length>0 || (docsReady&&docsChanged()) || txChanged() || quotesChanged() || openingChanged() || orderTermsChanged();
 }
+// ===== قفل تمرير مركزي واحد (بدل ما كل طبقة تلعب في body.style.overflow لوحدها) =====
+function igScrollLock(key){
+  try{
+    const k=String(key||"default");
+    const S=window.__igScrollLocks||(window.__igScrollLocks=new Set());
+    if(S.has(k)) return;
+    const first=S.size===0;
+    S.add(k);
+    if(!first) return;                                        // فيه طبقة مفتوحة بالفعل: القفل شغال
+    const de=document.documentElement, b=document.body;
+    const sw=Math.max(0,window.innerWidth-de.clientWidth);    // عرض شريط التمرير قبل القفل
+    window.__igScrollPad=b.style.paddingRight||"";
+    de.style.overflow="hidden"; b.style.overflow="hidden";
+    if(sw>0) b.style.paddingRight=sw+"px";                    // تعويض عرض الشريط عشان الصفحة متزحش
+  }catch(e){}
+}
+function igScrollUnlock(key){
+  try{
+    const k=String(key||"default");
+    const S=window.__igScrollLocks||(window.__igScrollLocks=new Set());
+    S.delete(k);
+    if(S.size>0) return;                                      // لسه فيه طبقة مفتوحة: القفل يفضل
+    const de=document.documentElement, b=document.body;
+    de.style.overflow=""; b.style.overflow="";
+    b.style.paddingRight=window.__igScrollPad||"";
+  }catch(e){}
+}
+// بصمة البيانات الأساسية: عشان ما نعيدش بناء الصفحة لو المزامنة رجعت نفس البيانات بالظبط
+function igMasterSig(){
+  try{
+    const ks=(typeof MASTER_KINDS!=="undefined"?MASTER_KINDS:[]).slice().sort();
+    let str="";
+    ks.forEach(k=>{ try{ str+=k+":"+JSON.stringify(state[k]||null)+"\n"; }catch(e){} });
+    try{ str+="settings:"+JSON.stringify(state.settings||null); }catch(e){}
+    let h=2166136261>>>0;
+    for(let i=0;i<str.length;i++){ h^=str.charCodeAt(i); h=Math.imul(h,16777619)>>>0; }
+    return h.toString(36)+":"+str.length;
+  }catch(e){ return ""; }
+}
 function scheduleRemoteRefresh(){
   if(!currentUser) return;
   clearTimeout(remoteRefreshTimer);
-  remoteRefreshTimer=setTimeout(runRemoteRefresh,1200);
+  const since=Date.now()-(window.__igLastRemoteRefresh||0);
+  remoteRefreshTimer=setTimeout(runRemoteRefresh,Math.max(1200,2500-since));   // دمج الأحداث: تحديث واحد كل 2.5 ثانية بالكتير
 }
 async function runRemoteRefresh(){
   if(!currentUser || remoteRefreshBusy) return;
@@ -5277,9 +5317,13 @@ async function runRemoteRefresh(){
   }
   remoteRefreshBusy=true;
   try{
+    const _sig0=igMasterSig();
     await _withTop(()=>loadMaster(isAdmin()));
     remoteRefreshNotice=false;
+    const _sig1=igMasterSig();
+    window.__igLastRemoteRefresh=Date.now();
     const page=canView(currentPage)?currentPage:firstAllowedPage();
+    if(page && _sig0 && _sig1 && _sig1===_sig0){ try{ saFloatRender(); }catch(e){} return; }   // البيانات زي ما هي: مفيش إعادة بناء للصفحة
     if(page) go(page);
     try{ saFloatRender(); }catch(e){}
   }catch(e){
@@ -6202,7 +6246,7 @@ function resetSessionMemory(){
   try{ draft=null; editingId=null; editingSrc="new"; viewOnly=false; dirty=false; }catch(e){}
   try{ soDraft=null; soLoadedId=null; }catch(e){}
   try{ qtDraft=null; qtLoadedId=null; }catch(e){}
-  try{ document.getElementById("qtOv")?.remove(); document.body.style.overflow=""; if(typeof igViewerClose==="function") igViewerClose(); }catch(e){}
+  try{ document.getElementById("qtOv")?.remove(); try{ igScrollUnlock("aichat"); igScrollUnlock("viewer"); igScrollUnlock("trkd"); igScrollUnlock("qt"); }catch(_e){} if(typeof igViewerClose==="function") igViewerClose(); }catch(e){}
   try{ document.getElementById("qsOverlay").style.display="none"; }catch(e){}
   const c=document.getElementById("content"); if(c) c.innerHTML="";
   closeModal();
@@ -31340,7 +31384,7 @@ function igPagesToPdfBlob(pages){
 function igViewerClose(){
   document.getElementById("igViewer")?.remove();
   document.getElementById("igvPageStyle")?.remove();
-  document.documentElement.classList.remove("ig-viewing"); document.body.classList.remove("ig-viewing"); document.body.style.overflow = "";
+  document.documentElement.classList.remove("ig-viewing"); document.body.classList.remove("ig-viewing"); try{ igScrollUnlock("viewer"); }catch(e){}
   document.removeEventListener("keydown", igViewerKey); igvCfg = null;
 }
 function igViewerKey(e){ if(e.key==="Escape") igViewerClose(); }
@@ -31360,7 +31404,7 @@ async function igOpenViewer(cfg){
     </div>
     <div class="igv-pages" id="igvPages"><div class="igv-loading">جارٍ تجهيز العرض…</div></div>`;
   document.body.appendChild(ov);
-  document.documentElement.classList.add("ig-viewing"); document.body.classList.add("ig-viewing"); document.body.style.overflow = "hidden";
+  document.documentElement.classList.add("ig-viewing"); document.body.classList.add("ig-viewing"); try{ igScrollLock("viewer"); }catch(e){}
   ov.addEventListener("click", e=>{ if(e.target===ov) igViewerClose(); });
   document.addEventListener("keydown", igViewerKey);
   try{
@@ -35250,6 +35294,7 @@ function openTxForm(direction, existing){
   if(draft.method==="cash" || draft.method==="transfer") draft.status=draft.method;
   if(draft.method==="adjustment") draft.status="adjustment";
   txEditingId = existing ? existing.id : null;
+  window.__txAllocDraft = null;   // فتح نموذج جديد: ابدأ بتوزيع نضيف
   window.__txDir = isIn ? "in" : "out";
 
   const bankOptions = bankOptionsGrouped((state.banks||[]).filter(b=>!chqIsSysBank(b)&&bankOk(b.code)),draft.treasury);
@@ -35839,7 +35884,7 @@ function txOnAllocTypeChange(){
   const kind=document.getElementById('tx_allocationType')?.value||'';
   if(kind==='invoice_assistance' || kind==='invoice_deduction'){
     txShowSettlementTab('details');
-    try{ if(kind==='invoice_deduction') txPreviewAutoAllocations(); else txPreviewAssistanceAllocations(); }catch(_){}
+    try{ if(kind==='invoice_deduction') txPreviewAutoAllocations(); else { if(!txEditingId) document.querySelectorAll('.tx-alloc-check').forEach(c=>{ if(!c.disabled) c.checked=true; }); txPreviewAssistanceAllocations(); } }catch(_){}
   }
   else txShowSettlementTab('form');
 }
@@ -35849,12 +35894,13 @@ function txMirrorAmount(v){
   if(kind==='invoice_deduction') txPreviewAutoAllocations(); else txPreviewAssistanceAllocations();
 }
 function txUpdateSettlementSummary(){
-  const total=+(document.getElementById('tx_amount')?.value||0);
-  let used=0;
-  document.querySelectorAll('.tx-alloc-amount').forEach(i=>used+=+i.value||0);
-  document.querySelectorAll('.tx-auto-alloc').forEach(c=>used+=parseFloat(String(c.textContent).replace(/,/g,''))||0);
+  const totalC=Math.round((+(document.getElementById('tx_amount')?.value||0))*100);
+  let usedC=0;
+  document.querySelectorAll('.tx-alloc-amount').forEach(i=>usedC+=Math.round((+i.value||0)*100));
+  document.querySelectorAll('.tx-auto-alloc').forEach(c=>usedC+=Math.round((parseFloat(String(c.textContent).replace(/,/g,''))||0)*100));
+  const leftC=totalC-usedC;
   const u=document.getElementById('txSumAlloc'), l=document.getElementById('txSumLeft');
-  if(u) u.textContent=fmt(used); if(l){ l.textContent=fmt(Math.max(0,total-used)); l.style.color=(total-used<-0.009)?'#dc2626':''; }
+  if(u) u.textContent=fmt(usedC/100); if(l){ l.textContent=fmt(Math.max(0,leftC)/100); l.style.color=(leftC<-1)?'#dc2626':''; }
 }
 function txOrderKey(v){ return supOrderNumberKey(v); }
 function txAllocMatches(a, so, orderNo){
@@ -38053,6 +38099,34 @@ function salesInstallmentsExport(format){
     }catch(e){ return []; }
   }});
 })();
+// مسودة التوزيع: تحفظ ما كتبه/علّمه المستخدم عشان ما يضيعش لو الجدول أعاد الرسم (تبويب/نوع سداد/أي تحديث)
+function txAllocDraftSnapshot(customer){
+  const rows=window.__txCurrentAllocRows||[]; if(!rows.length) return;
+  const draft={cust:String(customer||"").trim(),rows:{}};
+  rows.forEach((r,i)=>{
+    const k=txOrderKey(r.orderNo)+"|"+r.installment;
+    const chk=document.querySelector(`.tx-alloc-check[data-index="${i}"]`);
+    const ins=txRowAllocInputs(i);
+    const vals=ins.map(x=>({v:String(x.value||"0"),m:x.dataset.manual==="1"}));
+    if(chk||vals.length) draft.rows[k]={checked:chk?!!chk.checked:false,vals:vals};
+  });
+  window.__txAllocDraft=draft;
+}
+function txAllocDraftRestore(customer){
+  const d=window.__txAllocDraft; if(!d||d.cust!==String(customer||"").trim()) return false;
+  const rows=window.__txCurrentAllocRows||[]; let any=false;
+  rows.forEach((r,i)=>{
+    const k=txOrderKey(r.orderNo)+"|"+r.installment;
+    const sv=d.rows[k]; if(!sv) return;
+    const chk=document.querySelector(`.tx-alloc-check[data-index="${i}"]`);
+    if(chk&&!chk.disabled) chk.checked=!!sv.checked;
+    const ins=txRowAllocInputs(i); if(!ins.length) return;
+    if(sv.vals&&sv.vals.length){ ins[0].value=sv.vals[0].v; if(sv.vals[0].m) ins[0].dataset.manual="1"; else delete ins[0].dataset.manual; }
+    sv.vals.slice(1).forEach(v=>txAddAllocField(i,v.v));
+    any=true;
+  });
+  return any;
+}
 function txRenderSettlementDetails(){
   const body=document.getElementById('txSettlementRows'); if(!body) return;
   const customer=document.getElementById('tx_party')?.value||'';
@@ -38073,6 +38147,7 @@ function txRenderSettlementDetails(){
   // Exclude the entry being edited so its own previous allocations don't count against "remaining"
   let rows=(isIn?txInvoiceRowsForCustomer(customer, txEditingId||null):txInvoiceRowsForSupplier(customer, txEditingId||null)).filter(r=>r.remaining>0);
   if(!rows.length){body.innerHTML='<tr><td colspan="10">'+(isIn?'لا توجد أقساط مستحقة أو متبقية لهذا العميل.':'لا توجد فواتير مستحقة أو متبقية لهذا المورد.')+'</td></tr>';window.__txCurrentAllocRows=[];return;}
+  try{ txAllocDraftSnapshot(customer); }catch(_e){}
   window.__txCurrentAllocRows=rows;
   const auto=kind==='invoice_deduction';
   body.innerHTML=rows.map((r,i)=>`<tr><td>${auto?'<span title="تخصيص تلقائي حسب أقدم استحقاق">تلقائي</span>':`<input type="checkbox" class="tx-alloc-check" data-index="${i}" onchange="txPreviewAssistanceAllocations()" ${r.remaining<=0?'disabled':''}>`}</td><td>${escapeHtml(String(r.orderNo))}</td><td>${isIn?(r.installment===0?'نقدي':'قسط '+r.installment):escapeHtml(r.label||'فاتورة مشتريات')}</td><td>${escapeHtml(r.date)}</td><td class="num">${fmt(r.total)}</td><td${isIn?"":' style="display:none"'}>${r.due}</td><td class="num">${fmt(r.amount)}</td><td class="num">${fmt(r.paid)}</td><td class="num">${fmt(r.remaining)}</td><td>${auto?`<span class="num tx-auto-alloc" data-index="${i}">—</span>`:`<div class="tx-alloc-cell" data-index="${i}" style="display:flex;gap:4px;align-items:center;flex-wrap:nowrap"><button type="button" class="btn ghost sm" onclick="txAddAllocField(${i})" title="إضافة مبلغ سداد آخر على نفس القسط" style="padding:2px 8px;flex:0 0 auto">➕</button><input class="inp num tx-alloc-amount tx-fmt" data-index="${i}" type="number" min="0" step="0.01" value="0" oninput="txAllocManual(this)" title="اكتب المبلغ بإيدك، أو علّم الاختيار ليتوزع تلقائيًا" style="width:130px;min-width:110px"></div>`}</td></tr>`).join('');
@@ -38094,28 +38169,32 @@ function txRenderSettlementDetails(){
       });
     }
   }
+  const _draftOK=txAllocDraftRestore(customer);
   if(auto) txPreviewAutoAllocations();
-  else txPreviewAssistanceAllocations();
+  else { if(kind==='invoice_assistance' && !txEditingId && !_draftOK){ document.querySelectorAll('.tx-alloc-check').forEach(c=>{ if(!c.disabled) c.checked=true; }); } txPreviewAssistanceAllocations(); }
 }
 function txRowAllocInputs(i){ return Array.from(document.querySelectorAll(`.tx-alloc-amount[data-index="${i}"]`)); }
 function txPreviewAssistanceAllocations(){
   const rows=window.__txCurrentAllocRows||[];
-  let left=Math.max(0,+(document.getElementById('tx_amount')?.value||0));
+  let leftC=Math.round((+(document.getElementById('tx_amount')?.value||0))*100); // حساب بالقرش
   // الصفوف المكتوبة يدويًا تُخصم أولًا من المتاح، والباقي يتوزع تلقائيًا على الصفوف المعلّمة
   rows.forEach((r,i)=>{
     const chk=document.querySelector(`.tx-alloc-check[data-index="${i}"]`);
     const ins=txRowAllocInputs(i); if(!ins.length) return;
     if(chk&&!chk.checked){ ins.forEach((x,k)=>{ if(k>0) x.remove(); else { x.value="0"; delete x.dataset.manual; } }); return; }
-    if(ins.some(x=>x.dataset.manual==="1")) left-=ins.reduce((t,x)=>t+(+x.value||0),0);
+    if(ins.some(x=>x.dataset.manual==="1")) leftC-=Math.round(ins.reduce((t,x)=>t+(+x.value||0),0)*100);
   });
-  left=Math.max(0,left);
+  leftC=Math.max(0,leftC);
+  let last=-1;
   rows.forEach((r,i)=>{
     const chk=document.querySelector(`.tx-alloc-check[data-index="${i}"]`);
     const ins=txRowAllocInputs(i); if(!ins.length||!chk||!chk.checked) return;
     if(ins.some(x=>x.dataset.manual==="1")) return;
-    const take=Math.min(left,r.remaining);
-    ins[0].value=take.toFixed(2); left-=take;
+    const remC=Math.max(0,Math.round((+r.remaining||0)*100));
+    const takeC=Math.min(leftC,remC);
+    ins[0].value=(takeC/100).toFixed(2); if(takeC>0) last=i; leftC-=takeC;
   });
+  if(leftC>0&&leftC<=5&&last>=0){ const ins=txRowAllocInputs(last); if(ins&&ins[0]){ const cur=Math.round((+ins[0].value||0)*100); ins[0].value=((cur+leftC)/100).toFixed(2); } } // باقي تقريب أقل من 5 قروش يتحمّل على آخر قسط
   txUpdateSettlementSummary();
 }
 // كتابة يدوية في خانة المبلغ: تعلّم الصف تلقائيًا وتفضل القيمة زي ما كتبها المستخدم
@@ -38141,14 +38220,17 @@ function txValidateAssistance(amount){
   const rows=window.__txCurrentAllocRows||[]; let used=0;
   for(let i=0;i<rows.length;i++){
     const sum=txRowAllocInputs(i).reduce((t,x)=>t+(+x.value||0),0); used+=sum;
-    if(sum>rows[i].remaining+0.01) return `إجمالي السداد على ${rows[i].installment===0?'القسط النقدي':(rows[i].label||'القسط '+rows[i].installment)} (أمر ${rows[i].orderNo}) أكبر من المتبقي`;
+    if(sum>rows[i].remaining+0.05) return `إجمالي السداد على ${rows[i].installment===0?'القسط النقدي':(rows[i].label||'القسط '+rows[i].installment)} (أمر ${rows[i].orderNo}) أكبر من المتبقي`;
   }
   if(used>(+amount||0)+0.01) return "إجمالي التوزيع أكبر من مبلغ العملية";
   return "";
 }
 function txPreviewAutoAllocations(){
-  const rows=window.__txCurrentAllocRows||[]; let left=+(document.getElementById('tx_amount')?.value||0);
-  rows.forEach((r,i)=>{const take=Math.min(Math.max(0,left),r.remaining); const cell=document.querySelector(`.tx-auto-alloc[data-index="${i}"]`); if(cell) cell.textContent=fmt(take); left-=take;});
+  const rows=window.__txCurrentAllocRows||[];
+  let leftC=Math.round((+(document.getElementById('tx_amount')?.value||0))*100); // حساب بالقرش: مفيش كسور عشرية
+  let last=-1;
+  rows.forEach((r,i)=>{const remC=Math.max(0,Math.round((+r.remaining||0)*100)); const takeC=Math.min(Math.max(0,leftC),remC); const cell=document.querySelector(`.tx-auto-alloc[data-index="${i}"]`); if(cell) cell.textContent=fmt(takeC/100); if(takeC>0) last=i; leftC-=takeC;});
+  if(leftC>0&&leftC<=5&&last>=0){ const cell=document.querySelector(`.tx-auto-alloc[data-index="${last}"]`); if(cell){ const cur=Math.round((parseFloat(String(cell.textContent).replace(/,/g,''))||0)*100); cell.textContent=fmt((cur+leftC)/100); } } // باقي تقريب أقل من 5 قروش يتحمّل على آخر قسط
   txUpdateSettlementSummary();
 }
 function txCollectAllocations(){
@@ -38165,16 +38247,25 @@ function txBuildAllocations(kind, amount){
   if(kind==='credit_amount') return [];
   const rows=window.__txCurrentAllocRows||[];
   if(kind==='invoice_deduction'){
-    let left=Math.max(0,+amount||0); const out=[];
+    let leftC=Math.round((+amount||0)*100); const out=[];   // حساب بالقرش
     rows.slice().sort((a,b)=>String(a.due).localeCompare(String(b.due))).forEach(r=>{
-      if(left<=0 || r.remaining<=0) return;
-      const take=Math.min(left,r.remaining);
-      if(take>0) out.push({orderId:r.orderId,orderNo:r.orderNo,installment:r.installment,amount:take});
-      left-=take;
+      const remC=Math.max(0,Math.round((+r.remaining||0)*100));
+      if(leftC<=0 || remC<=0) return;
+      const takeC=Math.min(leftC,remC);
+      if(takeC>0) out.push({orderId:r.orderId,orderNo:r.orderNo,installment:r.installment,amount:takeC/100});
+      leftC-=takeC;
     });
+    if(leftC>0 && leftC<=5 && out.length) out[out.length-1].amount=Math.round(out[out.length-1].amount*100+leftC)/100; // باقي تقريب أقل من 5 قروش
     return out;
   }
-  if(kind==='invoice_assistance'){ txPreviewAssistanceAllocations(); return txCollectAllocations(); }
+  if(kind==='invoice_assistance'){
+    txPreviewAssistanceAllocations();
+    const picked=txCollectAllocations();
+    const amountC=Math.round((+amount||0)*100);
+    // مفيش أي تخصيص متحدد على الأقساط: يتصرف زي «تنازلي فاتورة» بالظبط (توزيع تلقائي من الأقدم استحقاق)
+    if(!picked.length && amountC>0) return txBuildAllocations('invoice_deduction', amount);
+    return picked;
+  }
   return [];
 }
 // إظهار/إخفاء حقول حسب النوع
@@ -64422,7 +64513,7 @@ function igTrackViewOrder(id){
   setTimeout(()=>igTrackRefreshStoredAttachments(id),80);
 }
 function igTrackBack(){
-  window.__igTrackSheet=null;document.body.style.overflow="";
+  window.__igTrackSheet=null;try{ igScrollUnlock("trkd"); }catch(e){}
   window.igTrackingSelectedOrderId=null;
   go("shipmentTracking");
 }
@@ -65509,13 +65600,13 @@ function igTrackOpenSheet(name){
   const m=document.getElementById("trkdModal"); if(!m) return;
   m.querySelectorAll("[data-sheet]").forEach(x=>{x.style.display=x.dataset.sheet===name?"block":"none";});
   const ti=document.getElementById("trkdSheetTitle"); if(ti) ti.textContent=IG_TRACK_SHEET_TITLES[name]||"";
-  m.classList.add("open"); document.body.style.overflow="hidden"; window.__igTrackSheet=name;
+  m.classList.add("open"); try{ igScrollLock("trkd"); }catch(e){} window.__igTrackSheet=name;
 }
 function igTrackCloseSheet(){
   const m=document.getElementById("trkdModal"); if(m) m.classList.remove("open");
-  document.body.style.overflow=""; window.__igTrackSheet=null;
+  try{ igScrollUnlock("trkd"); }catch(e){} window.__igTrackSheet=null;
 }
-function igTrackRestoreSheet(){ if(window.__igTrackSheet&&document.getElementById("trkdModal")) igTrackOpenSheet(window.__igTrackSheet); else document.body.style.overflow=""; }
+function igTrackRestoreSheet(){ if(window.__igTrackSheet&&document.getElementById("trkdModal")) igTrackOpenSheet(window.__igTrackSheet); else try{ igScrollUnlock("trkd"); }catch(e){} }
 document.addEventListener("keydown",e=>{ if(e.key==="Escape"&&window.__igTrackSheet) igTrackCloseSheet(); });
 function igTrackSwitchTab(btn,tab){
   const root=btn?.closest("#igTrackingPage"); if(!root) return;
