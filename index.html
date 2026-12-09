@@ -60234,11 +60234,14 @@ function viewHrAdvances(){
     const _st=_inst[0]?.month||a.instStart||"";
     const _end=(typeof hrAdvEndDate==='function'?hrAdvEndDate(a):"")||(_inst.length?_inst[_inst.length-1].month:"");
     return `<tr><td class="c-emp" data-l="الموظف">${escapeHtml(hrEmpName(a.empId))}</td><td class="c-date" data-l="التاريخ">${a.date}</td><td class="c-amt" data-l="المبلغ">${fmt(a.amount)}</td><td class="c-src" data-l="المصدر">${escapeHtml(hrAdvSourceShort(a))}</td><td class="c-no" data-l="رقم السلفة"><b style="color:#92400e">${escapeHtml(hrAdvNoFull(a)||"—")}</b>${hrAdvTypeText(a)?`<div style="font-size:10.5px;color:#6b7280;font-weight:700">${escapeHtml(hrAdvTypeText(a))}</div>`:``}</td><td class="c-acc" data-l="حساب السلفة">${escapeHtml(a.accountName||"")}</td><td class="c-inst-n" data-l="عدد الأقساط" style="text-align:center;font-weight:800;color:#78540a">${_n||'—'}</td><td class="c-inst-amt" data-l="قيمة القسط" style="text-align:left;direction:ltr;font-weight:700">${_amt?fmt(_amt):'—'}</td><td class="c-inst-st" data-l="بداية الاحتساب" style="font-size:11.5px">${escapeHtml(_st||"—")}</td><td class="c-inst-end" data-l="نهاية السلفة" style="font-size:11.5px">${escapeHtml(_end||"—")}</td><td class="c-note" data-l="البيان">${escapeHtml(a.note||"")}</td>
-  <td class="c-st" data-l="الحالة">${a.status==="requested"?'<span class="chip warn">طلب بانتظار الاعتماد</span>':a.status==="approved"?'<span class="chip ok">معتمدة، بانتظار الصرف</span>':a.status==="rejected"?'<span class="chip" style="background:#fde8e6;color:#c4382b">مرفوضة</span>':a.status==="disbursed"?`<span class="chip ok">${a.source==="custody"?"مصروفة من العهدة":"مصروفة — قيد "+escapeHtml(String(a.postedEntryNo||""))}</span>`:a.postedEntryNo?`<span class="chip ok">قيد ${escapeHtml(String(a.postedEntryNo))}</span>`:'<span class="chip warn">غير مُرحّل</span>'}</td>
+  <td class="c-st" data-l="الحالة">${a.status==="requested"?'<span class="chip warn">طلب بانتظار الاعتماد</span>':a.status==="approved"?'<span class="chip ok">معتمدة، بانتظار الصرف</span>':a.status==="rejected"?'<span class="chip" style="background:#fde8e6;color:#c4382b">مرفوضة</span>':a.status==="disbursed"?(()=>{const _e=(typeof igAdvEntryOf==="function"?igAdvEntryOf(a):null);if(_e)return igAdvEntryChip(_e);return `<span class="chip ok">${a.source==="custody"?"مصروفة من العهدة":"مصروفة"}</span>`;})():a.postedEntryNo?(()=>{const _e=(typeof igAdvEntryOf==="function"?igAdvEntryOf(a):null);return _e?igAdvEntryChip(_e):`<span class="chip ok">قيد ${escapeHtml(String(a.postedEntryNo))}</span>`;})():'<span class="chip warn">غير مُرحّل</span>'}</td>
   <td class="c-act no-print">${(()=>{
     let btns="";
     if(a.status==="requested"){
       btns+=`<button class="btn sm primary" onclick="hrAdvDecide('${a.id}','approved')">اعتماد</button> <button class="btn ghost sm" onclick="hrAdvDecide('${a.id}','rejected')">رفض</button>`;
+    } else if(a.custodyEntryId && !(typeof igAdvEntryOf==="function"?igAdvEntryOf(a):null)){
+      /* gz75: حركة العهدة المرتبطة لسه غير مُرحّلة — الترحيل من هنا يفتح ترحيل نفس الحركة (قيد واحد للاتنين) */
+      btns+=`<button class="btn sm primary" onclick="igAdvPostCustodyLoan('${a.id}')" title="يرحّل حركة العهدة المرتبطة بالسلفة بنفس دالة ترحيل حركات العهد — قيد واحد يظهر في الشاشتين">📥 ترحيل القيد</button> `;
     } else if(!a.postedEntryNo && a.status!=="disbursed" && !a.custodyEntryId){
       /* الترحيل يعمل في النظامين (قيد المحاسبة + حركة العهدة/الخزنة) معًا من زرار واحد */
       btns+=`<button class="btn sm primary" onclick="hrAdvPostBoth('${a.id}')" title="يُنشئ حركة الصرف وقيد المحاسبة معًا">📥 ترحيل في النظامين</button>`;
@@ -61688,7 +61691,14 @@ window.hrAdvPostBoth=async function(id){
   const a=(state.hrAdvances||[]).find(x=>x.id===id); if(!a) return;
   if(!can("hrAdvances","post")){ toast("لا تملك صلاحية الترحيل",true); return; }
   if(a.postedEntryNo){ toast("السلفة مُرحّلة بالفعل بقيد "+a.postedEntryNo,true); return; }
-  if(a.custodyEntryId){ toast("السلفة اتصرفت من العهدة بالفعل — افتح شاشة العهد لإكمال ترحيل القيد",true); return; }
+  if(a.custodyEntryId){
+    /* gz75: قيد واحد للسلفة وحركة العهدة — الترحيل من هنا بيرحّل نفس الحركة بدالة البرنامج */
+    try{ if(typeof igAdvSyncFromCustody==="function") igAdvSyncFromCustody(); }catch(_){ }
+    const _ce=(typeof custodyCache!=="undefined"&&custodyCache&&custodyCache.entries||[]).find(x=>x&&String(x.id)===String(a.custodyEntryId));
+    if(_ce&&_ce.gl_entry_id&&_ce.gl_entry_no){ toast("السلفة مُرحّلة بالفعل بقيد "+String(_ce.gl_entry_no),true); return; }
+    if(typeof igAdvPostCustodyLoan==="function"){ igAdvPostCustodyLoan(id); return; }
+    toast("حركة العهدة مش محمّلة — افتح شاشة العهود مرة وأعد المحاولة",true); return;
+  }
   if(!await askConfirm("ترحيل السلفة "+hrAdvNoFull(a)+" للموظف "+hrEmpName(a.empId)+" بمبلغ "+fmt(a.amount)+"؟\n\nهيتم إنشاء حركة الصرف من "+(a.source==="custody"?"العهدة":a.source==="bank"?"البنك":"الخزنة")+" وقيد المحاسبة معًا في عملية واحدة.",{title:"ترحيل في النظامين",ok:"نعم، رحّل الاتنين",cancel:"إلغاء"})) return;
   /* hrAdvAutoDisburse بيعمل الحركة في النظام الأول (custody_entries أو ig_hr_disburse_advance RPC)
      و{post:true} بيفتح شاشة ترحيل القيد تلقائي لحركة العهدة. لسلف الخزنة الـRPC بيرحّل القيد تلقائي. */
@@ -61702,6 +61712,7 @@ window.hrAdvPostBoth=async function(id){
 /* إلغاء ترحيل السلفة في النظامين (يشيل القيد + حركة العهدة/الخزنة) */
 window.hrAdvUnpostBoth=async function(id){
   const a=(state.hrAdvances||[]).find(x=>x.id===id); if(!a) return;
+  try{ if(typeof igAdvSyncFromCustody==="function") igAdvSyncFromCustody(); }catch(_){ }
   if(!can("hrAdvances","post")){ toast("لا تملك صلاحية إلغاء الترحيل",true); return; }
   const paid=((a.installments||[]).reduce((t,i)=>t+(+(i.actualPaid||i.paid||0)),0));
   if(paid>0.005){ toast("فيه أقساط اتخصمت — مينفعش إلغاء الترحيل",true); return; }
@@ -82916,3 +82927,304 @@ html body .hr-adv-tbl td.c-amt:not(#_):not(#__){white-space:nowrap!important;min
 html body .hr-adv-tbl td.c-date:not(#_):not(#__){white-space:nowrap!important}
 html body .hr-adv-tbl td.c-inst-amt:not(#_):not(#__){white-space:nowrap!important}
 </style>
+
+<script id="gz75-adv-entry">
+/* gz75: رقم القيد الفعلي في خانة «القيد» — من postedEntryNo أو من gl_entry_no لحركة العهدة المرتبطة */
+(function(){
+  function advById(id){ try{ return (state.hrAdvances||[]).find(function(x){return x&&String(x.id)===String(id);})||null; }catch(_){ return null; } }
+  function custRow(a){
+    try{
+      if(!a||!a.custodyEntryId) return null;
+      if(typeof custodyCache==="undefined"||!custodyCache||!Array.isArray(custodyCache.entries)) return null;
+      return custodyCache.entries.find(function(x){return x&&String(x.id)===String(a.custodyEntryId);})||null;
+    }catch(_){ return null; }
+  }
+  /* القيد الحقيقي للسلفة: قيد المحاسبة المخزّن على السلفة، وإلا قيد حركة العهدة المرتبطة. مفيش رقم = null */
+  window.igAdvEntryOf=function(a){
+    try{
+      if(!a) return null;
+      if(a.postedEntryId&&a.postedEntryNo) return {no:String(a.postedEntryNo),id:String(a.postedEntryId),src:"gl"};
+      var r=custRow(a);
+      if(r&&r.gl_entry_id&&r.gl_entry_no) return {no:String(r.gl_entry_no),id:String(r.gl_entry_id),src:"custody"};
+      return null;
+    }catch(_){ return null; }
+  };
+  window.igAdvEntryChip=function(e){
+    if(!e||!e.id||!e.no) return "";
+    var id=String(e.id).replace(/[^0-9a-zA-Z\-]/g,"");
+    if(!id) return "";
+    var no=escapeHtml(String(e.no));
+    var tip=(e.src==="custody")?"قيد حركة العهدة":"قيد السلفة";
+    return '<span class="chip ok" style="display:inline-flex;align-items:center;gap:5px;white-space:nowrap" title="'+tip+'">'
+      +'<a href="#" onclick="event.preventDefault();igAdvOpenEntry(\''+id+'\');return false" style="color:inherit;text-decoration:underline;font-weight:800;cursor:pointer" title="عرض القيد">قيد '+no+'</a>'
+      +'<a href="#" onclick="event.preventDefault();igAdvPrintEntry(\''+id+'\');return false" style="color:inherit;text-decoration:none;font-size:12px;cursor:pointer" title="طباعة القيد">🖨</a>'
+      +'</span>';
+  };
+  async function glEnsure(id){
+    try{
+      var has=(window.glState&&Array.isArray(glState.entries))&&glState.entries.some(function(x){return String(x.id)===String(id);});
+      if(!has&&typeof glLoad==="function"){ try{ await glLoad(); }catch(_){} }
+      has=(window.glState&&Array.isArray(glState.entries))&&glState.entries.some(function(x){return String(x.id)===String(id);});
+      return has;
+    }catch(_){ return false; }
+  }
+  window.igAdvOpenEntry=async function(id){
+    if(!id) return;
+    var ok=await glEnsure(id);
+    if(ok){ try{ glViewEntry(String(id)); return; }catch(_){} }
+    try{ toast("القيد مش محمّل دلوقتي — افتح اليومية العامة وجرّب تاني",true); }catch(_){}
+  };
+  window.igAdvPrintEntry=async function(id){
+    if(!id) return;
+    var ok=await glEnsure(id);
+    if(ok){ try{ glPrintPostedEntry(String(id)); return; }catch(_){} }
+    try{ toast("القيد مش محمّل دلوقتي — افتح اليومية العامة وجرّب تاني",true); }catch(_){}
+  };
+  /* لو في سلفة مصروفة من العهدة ومفيش لها رقم معروض، نحمّل حركات العهدة مرة واحدة ونعيد الرسم */
+  window.igAdvEnsureCustody=function(){
+    try{
+      if(typeof custodyCache==="undefined"||!custodyCache) return;
+      var need=(state.hrAdvances||[]).some(function(a){ return a&&a.custodyEntryId&&!igAdvEntryOf(a); });
+      if(!need) return;
+      if(custodyCache.loaded) return;
+      if(custodyCache._gz75Loading) return;
+      custodyCache._gz75Loading=true;
+      Promise.resolve().then(function(){ return custodyLoad(); }).then(function(){
+        custodyCache._gz75Loading=false;
+        try{ if(currentPage==="hrAdvances") go("hrAdvances"); }catch(_){}
+      }).catch(function(){ custodyCache._gz75Loading=false; });
+    }catch(_){}
+  };
+  try{
+    var _go=window.go;
+    if(typeof _go==="function"&&!_go._gz75){
+      var w=function(p){ var r=_go.apply(this,arguments); try{ if((p||currentPage)==="hrAdvances") setTimeout(window.igAdvEnsureCustody,80); }catch(_){} return r; };
+      w._gz75=true; window.go=w;
+    }
+  }catch(_){}
+  setTimeout(function(){ try{ if(currentPage==="hrAdvances") window.igAdvEnsureCustody(); }catch(_){} },1800);
+})();
+</script>
+
+<script id="gz75-adv-auto">
+/* gz75: الرفع التلقائي للسجلات المعلّقة — من غير أي دوس.
+   المشكلة قبل كده: (1) الرفع التلقائي كان بيعتمد على المخزن المحلي بس، فلو الكتابة في localStorage فشلت العدّاد يبقى صفر ومايحاولش؛
+   (2) علامة busy كانت بتتعلّق لو محاولة اتعلّقت على الشبكة فكل المحاولات اللي بعدها تخرج فورًا؛
+   (3) تصنيف «مستخدم آخر» كان بيعتمد على بصمة لو مش بتاعة مستخدم موجود كانت بتمنع الرفع للأبد.
+   هنا: القائمة بتتبني من الذاكرة + المخزن، كل محاولة ليها مهلة، والملكية بتتحسب بمعرّف المستخدم الحقيقي، والمحاولة بتتعاد لوحدها. */
+(function(){
+  var BUSY=false, TIMER=null, STEP=0, DELAYS=[5000,15000,45000,120000];
+  function me(){ try{ return (typeof currentUser!=="undefined"&&currentUser&&currentUser.no!=null)?String(currentUser.no):""; }catch(_){ return ""; } }
+  function users(){ try{ return (state.users||[]); }catch(_){ return []; } }
+  function userExists(no){ if(no==null||no==="") return false; return users().some(function(u){ return u&&String(u.no)===String(no); }); }
+  /* السجل بتاع المستخدم الحالي إلا لو بصمته بتاعة مستخدم تاني موجود فعلاً */
+  function isMine(rec){
+    var m=me(); if(!m) return false;
+    var by=(rec&&rec._pendBy!=null)?String(rec._pendBy):"";
+    if(!by) return true;
+    if(by===m) return true;
+    if(!userExists(by)) return true;
+    return false;
+  }
+  window.igAdvIsMine=isMine;
+  /* تصحيح البصمات القديمة/الغريبة (معرّف جلسة قديم أو مستخدم محذوف) وترتيب علامة «من مستخدم آخر» */
+  window.igAdvNormalizeOwner=function(){
+    var m=me(); if(!m) return 0;
+    var fixed=0, ch=false, o=null;
+    try{
+      o=hrPendRead();
+      Object.keys(o).forEach(function(k){ Object.keys(o[k]||{}).forEach(function(id){
+        var r=o[k][id]; if(!r) return;
+        var by=(r._pendBy!=null)?String(r._pendBy):"";
+        if(!by||(by!==m&&!userExists(by))){ r._pendBy=m; ch=true; fixed++; }
+      });});
+      if(ch) hrPendWrite(o);
+    }catch(_){}
+    try{
+      Object.keys(IG_SYNC_TABLES||{}).forEach(function(k){
+        (state[k]||[]).forEach(function(r){
+          if(!r||!(r._dirty||!r.serverId)) return;
+          var by=(r._pendBy!=null)?String(r._pendBy):"";
+          if(!by||(by!==m&&!userExists(by))){ r._pendBy=m; fixed++; }
+          r._pendOther=!isMine(r);
+        });
+      });
+    }catch(_){}
+    return fixed;
+  };
+  function pendList(){
+    var out=[], seen={};
+    try{
+      Object.keys(IG_SYNC_TABLES||{}).forEach(function(k){
+        (state[k]||[]).forEach(function(r){ if(r&&r.id&&(r._dirty||!r.serverId)){ seen[k+"|"+r.id]=1; out.push({key:k,rec:r}); } });
+      });
+    }catch(_){}
+    try{
+      var o=hrPendRead();
+      Object.keys(o).forEach(function(k){ Object.keys(o[k]||{}).forEach(function(id){
+        if(seen[k+"|"+id]) return;
+        var r=o[k][id]; if(!r||!r.id) return;
+        out.push({key:k,rec:r,local:true});
+      });});
+    }catch(_){}
+    return out;
+  }
+  function pendLeft(){
+    var n=0;
+    pendList().forEach(function(it){ if(isMine(it.rec)) n++; });
+    return n;
+  }
+  function withTimeout(p,ms){
+    return new Promise(function(res,rej){
+      var t=setTimeout(function(){ rej(new Error("انتهت مهلة الرفع (الشبكة بطيئة أو مقطوعة)")); },ms);
+      Promise.resolve(p).then(function(v){ clearTimeout(t); res(v); },function(e){ clearTimeout(t); rej(e); });
+    });
+  }
+  function push1(key,rec){
+    if(IG_SYNC_TABLES[key]) return withTimeout(igSyncPush(key,rec),20000);
+    if(typeof hrCatDef==="function"&&hrCatDef(key)) return withTimeout(hrCatPush(key,rec),20000);
+    return Promise.resolve(null);
+  }
+  function scheduleNext(){
+    var left=pendLeft();
+    if(!left){ STEP=0; if(TIMER){ try{ clearTimeout(TIMER); }catch(_){ } TIMER=null; } return; }
+    var d=DELAYS[Math.min(STEP,DELAYS.length-1)]; STEP++;
+    if(TIMER){ try{ clearTimeout(TIMER); }catch(_){ } }
+    TIMER=setTimeout(function(){ TIMER=null; window.igAdvFlushNow(); },d);
+  }
+  window.igAdvFlushNow=async function(){
+    var res={done:0,left:0,skipped:0};
+    if(BUSY){ res.left=pendLeft(); return res; }
+    var m=me(); if(!m){ res.left=pendLeft(); return res; }
+    try{ if(typeof navigator!=="undefined"&&navigator.onLine===false){ res.left=pendLeft(); scheduleNext(); return res; } }catch(_){}
+    try{ if(typeof hrLoading!=="undefined"&&hrLoading){ res.left=pendLeft(); scheduleNext(); return res; } }catch(_){}
+    BUSY=true;
+    try{
+      try{ window.igAdvNormalizeOwner(); }catch(_){}
+      var list=pendList();
+      for(var i=0;i<list.length;i++){
+        var key=list[i].key, rec=list[i].rec;
+        if(!isMine(rec)){ try{ rec._pendOther=true; }catch(_){ } res.skipped++; continue; }
+        try{ rec._pendOther=false; }catch(_){}
+        try{
+          await push1(key,rec);
+          res.done++;
+          try{
+            if(IG_SYNC_TABLES[key]&&!(state[key]||[]).some(function(x){ return x&&String(x.id)===String(rec.id); })){ (state[key]=state[key]||[]).push(rec); }
+          }catch(_){}
+        }catch(e){
+          try{ rec._dirty=true; rec._syncErr=String((e&&e.message)||e); rec._syncErrAt=new Date().toISOString(); hrPendPut(key,rec); }catch(_){}
+        }
+      }
+    }catch(_){}
+    finally{
+      BUSY=false;
+      try{ if(res.done){ saveState(); if(currentPage==="hrAdvances") go("hrAdvances"); } }catch(_){}
+      res.left=pendLeft();
+      scheduleNext();
+    }
+    return res;
+  };
+  /* نفس الوظيفة القديمة تبقى هي المحاولة الجديدة (شريط «إعادة محاولة الرفع» وقبل الخروج) */
+  try{ window.hrPendFlush=function(){ return window.igAdvFlushNow().then(function(r){ return r.left; }); }; }catch(_){}
+  /* لو رفع أي سجل فشل: نحاول تاني لوحدنا بعد ٤ ثواني */
+  try{
+    var _p=window.igSyncPushBg;
+    if(typeof _p==="function"&&!_p._gz75){
+      var w=function(key,rec){ var r=_p.apply(this,arguments); try{ if(rec&&(rec._dirty||!rec.serverId)){ STEP=0; if(TIMER){ clearTimeout(TIMER); TIMER=null; } TIMER=setTimeout(function(){ TIMER=null; window.igAdvFlushNow(); },4000); } }catch(_){ } return r; };
+      w._gz75=true; window.igSyncPushBg=w;
+    }
+  }catch(_){}
+  /* إعادة المحاولة عند عودة الشبكة وعند الرجوع للتبويب وعند فتح أي شاشة */
+  try{ window.addEventListener("online",function(){ STEP=0; setTimeout(function(){ window.igAdvFlushNow(); },800); }); }catch(_){}
+  try{ document.addEventListener("visibilitychange",function(){ if(!document.hidden){ setTimeout(function(){ window.igAdvFlushNow(); },600); } }); }catch(_){}
+  try{
+    var _go=window.go;
+    if(typeof _go==="function"&&!_go._gz75auto){
+      var g=function(){ var r=_go.apply(this,arguments); try{ setTimeout(function(){ if(pendLeft()) window.igAdvFlushNow(); },1200); }catch(_){ } return r; };
+      g._gz75auto=true; window.go=g;
+    }
+  }catch(_){}
+  /* محاولات دورية كضمان أخير (أسرع من الدقيقتين بتوع النسخة القديمة) */
+  setTimeout(function(){ try{ window.igAdvFlushNow(); }catch(_){ } },2000);
+  setInterval(function(){ try{ if(pendLeft()) window.igAdvFlushNow(); }catch(_){ } },30000);
+})();
+</script>
+
+<script id="gz75-adv-link">
+/* gz75: السلفة وحركة العهدة بقوا عملية واحدة — رقم القيد واحد وظاهر في الشاشتين،
+   والترحيل من أي ناحية بيستخدم نفس دالة البرنامج (CGL.postOpen / postDo) فمفيش قيدين لنفس السلفة. */
+(function(){
+  function advList(){ try{ return (state.hrAdvances||[]); }catch(_){ return []; } }
+  function cacheReady(){ try{ return typeof custodyCache!=="undefined"&&custodyCache&&custodyCache.loaded&&Array.isArray(custodyCache.entries); }catch(_){ return false; } }
+  function rowOf(id){ try{ return (custodyCache.entries||[]).find(function(x){return x&&String(x.id)===String(id);})||null; }catch(_){ return null; } }
+  function idsOf(a){ try{ return [].concat((a&&a.custodyEntryIds)||[],(a&&a.custodyEntryId)?[a.custodyEntryId]:[]).filter(Boolean).map(String); }catch(_){ return []; } }
+  /* مزامنة رقم القيد على السلفة من حركة العهدة المرتبطة (تعمل في الاتجاهين) */
+  window.igAdvSyncFromCustody=function(){
+    if(!cacheReady()) return 0;
+    var n=0;
+    advList().forEach(function(a){
+      if(!a) return;
+      var list=idsOf(a); if(!list.length) return;
+      var posted=null;
+      for(var i=0;i<list.length;i++){ var r=rowOf(list[i]); if(r&&r.gl_entry_id&&r.gl_entry_no){ posted=r; break; } }
+      var ch=false;
+      if(posted){
+        if(String(a.postedEntryId||"")!==String(posted.gl_entry_id)||String(a.postedEntryNo||"")!==String(posted.gl_entry_no)){
+          a.postedEntryId=String(posted.gl_entry_id); a.postedEntryNo=String(posted.gl_entry_no); a.postedAt=posted.posted_at||new Date().toISOString(); ch=true;
+        }
+      }else if(a.postedEntryId||a.postedEntryNo){ delete a.postedEntryId; delete a.postedEntryNo; delete a.postedAt; ch=true; }
+      if(ch){ n++; try{ saveState();
+        /* الرقم مصدره حركة العهدة نفسها، فالرفع هنا تحسين مش شرط: من غير ما نعلّم السجل «غير مرفوع» */
+        igSyncPush("hrAdvances",a).catch(function(){ }); }catch(_){ } }
+    });
+    try{ if(n&&currentPage==="hrAdvances") go("hrAdvances"); }catch(_){ }
+    return n;
+  };
+  /* ترحيل قيد السلفة المصروفة من العهدة = ترحيل حركة العهدة نفسها */
+  window.igAdvPostCustodyLoan=async function(id){
+    var a=advList().find(function(x){return x&&String(x.id)===String(id);}); if(!a) return;
+    if(!cacheReady()){
+      try{ await custodyLoad(); }catch(e){ try{ toast("تعذر تحميل حركات العهد: "+((e&&e.message)||e),true); }catch(_){ } return; }
+    }
+    var list=idsOf(a); if(!list.length){ try{ toast("مفيش حركة عهدة مرتبطة بالسلفة",true); }catch(_){ } return; }
+    var posted=null,row=null;
+    for(var i=0;i<list.length;i++){ var r=rowOf(list[i]); if(!r) continue; if(!row) row=r; if(r.gl_entry_id&&r.gl_entry_no){ posted=r; break; } }
+    if(posted){ try{ toast("حركة العهدة مُرحّلة بالفعل بقيد "+String(posted.gl_entry_no),true); }catch(_){ } window.igAdvSyncFromCustody(); return; }
+    if(!row){ try{ toast("حركة العهدة مش موجودة على السيرفر — راجع شاشة العهود",true); }catch(_){ } return; }
+    try{
+      if(typeof CGL!=="undefined"&&typeof CGL.postOpen==="function") CGL.postOpen(row.id);
+      else toast("شاشة ترحيل حركات العهد مش متاحة",true);
+    }catch(e){ try{ toast("تعذر فتح ترحيل الحركة: "+((e&&e.message)||e),true); }catch(_){ } }
+  };
+  /* بعد أي ترحيل أو إلغاء ترحيل من شاشة العهود: حدّث السلفة المرتبطة فورًا */
+  ["postDo","postBulk","unpost"].forEach(function(fn){
+    try{
+      var o=window[fn];
+      if(typeof o!=="function"||o._gz75) return;
+      var w=function(){
+        var r=o.apply(this,arguments);
+        var fin=function(){ try{ window.igAdvSyncFromCustody(); }catch(_){ } };
+        try{ if(r&&typeof r.then==="function"){ return r.then(function(v){ fin(); return v; },function(e){ fin(); throw e; }); } }catch(_){ }
+        fin(); return r;
+      };
+      w._gz75=true; window[fn]=w;
+    }catch(_){ }
+  });
+  try{
+    if(window.CGL){
+      if(typeof window.postDo==="function") CGL.postDo=window.postDo;
+      if(typeof window.postBulk==="function") CGL.postBulk=window.postBulk;
+      if(typeof window.unpost==="function") CGL.unpost=window.unpost;
+    }
+  }catch(_){ }
+  /* تحميل حركات العهد مرة عند فتح شاشة السلف عشان الرقم يبان من غير تدخل */
+  try{
+    var _go=window.go;
+    if(typeof _go==="function"&&!_go._gz75link){
+      var g=function(p){ var r=_go.apply(this,arguments); try{ if((p||currentPage)==="hrAdvances") setTimeout(function(){ try{ if(cacheReady()) window.igAdvSyncFromCustody(); }catch(_){ } },900); }catch(_){ } return r; };
+      g._gz75link=true; window.go=g;
+    }
+  }catch(_){ }
+})();
+</script>
