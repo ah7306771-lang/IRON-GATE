@@ -6689,6 +6689,8 @@ const navGroups = [
     { id:"hrAdvances", icon:"💸", label:"سلف الموظفين" },
     { sep:"البيانات الأساسية للسلف" },
     { id:"hrAdvTypes", icon:"💼", label:"أرقام السلف" },
+    { id:"hrAdvPolicy", perm:"hrAdvances", act:"hrAdvPolicyForm()", icon:"⚙", label:"سياسة السلف" },
+    { id:"hrAdvDirect", perm:"hrAdvances", act:"hrAdvForm()", icon:"➕", label:"سلفة مباشرة (مدير)" },
     { sep:"تقارير السلف" },
     { id:"hrAdvReport", icon:"📋", label:"بيان السلف" },
     { id:"hrAdvStatement", icon:"📄", label:"كشف حساب السلفة" },
@@ -35366,6 +35368,7 @@ function openTxForm(direction, existing){
       <button type="button" class="tx-kind-btn ${window.__txKind==='party'?'on':''}" data-kind="party" onclick="txKindChanged('party')">${isIn?'👤 تحصيل عميل':'🏭 سداد مورد'}</button>
       <button type="button" class="tx-kind-btn ${window.__txKind==='gl'?'on':''}" data-kind="gl" onclick="txKindChanged('gl')">⚖ تسويات</button>
       ${(!isIn&&!existing&&(isAdmin()||can("payments","add")))?`<button type="button" class="tx-kind-btn" data-kind="adv" onclick="txKindChanged('adv')">💸 سلف</button>`:""}
+      ${(!isIn&&!existing&&(isAdmin()||can("payments","add")))?`<button type="button" class="tx-kind-btn" data-kind="cust" onclick="txKindChanged('cust')">🏦 تحويل العهدة</button>`:""}
     </div>
     <div id="tx_glTargetWrap" class="tx-tgt" style="display:none">
       <button type="button" class="tx-tgt-btn" data-target="accounts" onclick="txGlTargetChanged('accounts')">${txScope!=="all"?(isIn?"📒 إيراد على حسابات":"📒 مصروف على حسابات"):"📒 تسوية على حسابات"}</button>
@@ -35376,6 +35379,7 @@ function openTxForm(direction, existing){
       <button type="button" class="tx-cnt-btn" data-counter="supplier" onclick="txGlCounterChanged('supplier')">🔄 تحويل لمورد</button>
     </div>`:""}` : "";
   const projectOptionsHtml = `<option value="">— بدون ربط بمشروع —</option>`+((state.conProjects||[]).filter(p=>p&&p.id).map(p=>`<option value="${escapeAttr(String(p.id))}" ${String(draft.projectId||"")===String(p.id)?"selected":""}>${escapeHtml(String(p.no||""))} — ${escapeHtml(String(p.name||"مشروع بدون اسم"))}</option>`).join(""));
+  const igCustHtml = (typeof igCustBlock==="function") ? igCustBlock() : "";
   const glHtml = `<div id="tx_glWrap" class="tx-gl" style="display:none">
       <div class="tx-gl-head"><div class="tx-gl-title">⚖ توزيع القيمة على الحسابات</div><div style="display:flex;align-items:center;gap:6px;flex:0 0 auto"><button type="button" class="tx-gl-addrow tx-gl-addtop" onclick="txGlAdd()">＋ إضافة سطر</button><button type="button" class="tx-gl-addrow tx-gl-addtop" onclick="txGlCopyCurrent()" title="نسخ السطر الحالي تحته بنفس البيانات">⧉ نسخ السطر</button></div></div>
       ${!isIn&&conIntegrationEnabled("payments")?`<div class="fld" style="margin:8px 0 10px"><label>ربط المصروف بمشروع (اختياري)</label><select class="inp" id="tx_projectId" onchange="txProjectChange(this.value)">${projectOptionsHtml}</select><small class="muted">يُحتسب توزيع الحسابات ضمن تكلفة المشروع بعد ترحيل السند فقط. سندات سداد فواتير الموردين العادية لا تدخل هنا ولا تُكرر تكلفة فاتورة المشتريات.</small></div>`:""}
@@ -35470,7 +35474,7 @@ function openTxForm(direction, existing){
         <textarea class="inp" id="tx_notes" rows="2" placeholder="...">${escapeHtml(draft.notes||"")}</textarea>
       </div>
     </div>
-    ${glHtml}
+    ${glHtml}${igCustHtml}
     <!-- (4) طريقة السداد (التخصيص على الفواتير) آخر خطوة -->
     ${`<div id="tx_allocBlock" style="margin-top:16px;padding-top:12px;border-top:2px dashed var(--line)">
       <div class="fld"><label style="font-weight:800;color:var(--gold-text)">${isIn?"طريقة السداد (الخطوة الأخيرة — توزيع المبلغ على الفواتير)":"طريقة السداد (الخطوة الأخيرة — توزيع المبلغ على فواتير المورد)"}</label>
@@ -81075,9 +81079,7 @@ async function igAutoPoFromSale(so){
       const newBar=`<div class="hr-adv-bar no-print">
         <div class="hr-adv-bar-primary">
           <button class="btn primary" onclick="hrAdvRequestForm()" ${state.hrEmployees.length?"":"disabled"}>➕ طلب سلفة جديد</button>
-          ${_adm?`<button class="btn ghost" onclick="hrAdvForm()" ${state.hrEmployees.length?"":"disabled"} title="للمدير فقط: سلفة مباشرة بدون دورة طلب">➕ سلفة مباشرة (مدير)</button>`:""}
-          ${_adm?`<button class="btn ghost hr-adv-policy-btn" onclick="hrAdvPolicyForm()" title="إعداد سياسة السلف (للمدير)">⚙ سياسة السلف</button>`:""}
-          <span class="hr-adv-reports-hint">📊 التقارير متاحة في «الموارد البشرية ← تقارير السلف»</span>
+          <span class="hr-adv-reports-hint">📊 التقارير في «تقارير السلف» — ⚙ سياسة السلف والسلفة المباشرة في «البيانات الأساسية للسلف»</span>
         </div>
       </div>
       <style id="hr-adv-bar-css">
@@ -83734,6 +83736,28 @@ html body #content .ig-per-note:not(#_):not(#__){margin:0 0 10px!important;paddi
         out=out.replace("<h2>تشغيل الرواتب الشهرية</h2>","<h2>تشغيل الرواتب الشهرية</h2><div class=\"ig-per-note no-print\">ℹ مفيش فترة رواتب مطابقة للشهر ده — التشغيل مفتوح على كل الموظفين.</div>");
       }
     }catch(_){ }
+      /* gz76p: تجميع «حصة الشركة» + «طريقة الاحتساب» في سطر قابل للطي (مطوي افتراضيًا) */
+      try{
+        var tmp=document.createElement('div'); tmp.innerHTML=out;
+        var note=tmp.querySelector('.hr-pay-note'), co=tmp.querySelector('.hr-pay-coshare');
+        var card=tmp.querySelector('.hr-pay-card');
+        if((note||co)&&card){
+          var wrap=document.createElement('div'); wrap.className='hr-pay-more'; wrap.id='igPayMore';
+          var head=document.createElement('button'); head.type='button'; head.className='hr-pay-more-h';
+          var lab=document.createElement('span'); lab.className='hr-pay-more-t'; lab.textContent=window.__igPayMoreOpen?'التفاصيل \u25B4':'التفاصيل \u25BE';
+          var sum=document.createElement('span'); sum.className='hr-pay-more-s'; sum.textContent=co?String(co.textContent||'').trim():'طريقة الاحتساب';
+          head.appendChild(lab); head.appendChild(sum);
+          var body=document.createElement('div'); body.className='hr-pay-more-b';
+          if(co) body.appendChild(co);
+          if(note) body.appendChild(note);
+          head.setAttribute('onclick','igPayMoreToggle(this)');
+          wrap.appendChild(head); wrap.appendChild(body);
+          card.parentNode.insertBefore(wrap, card.nextSibling);
+          if(!window.__igPayMoreOpen){ wrap.className='hr-pay-more'; card.classList.add('hr-pay-tall'); }
+          else { wrap.classList.add('open'); }
+          out=tmp.innerHTML;
+        }
+      }catch(_){ }
     return out;
   };
   var _a=window.hrPayApproveNow;
@@ -83825,4 +83849,217 @@ html body #content .ig-per-note:not(#_):not(#__){margin:0 0 10px!important;paddi
   };
 })();
 </script>
+<style id="gz76p-more-css">
+/* gz76p: تفاصيل الرواتب (حصة الشركة + طريقة الاحتساب) في سطر واحد قابل للطي، مطوي افتراضيًا، والجدول ياخد الباقي. */
+html body #content .hr-pay-more:not(#_):not(#__){margin:8px 0 0!important;border:1px solid #e3e9f2!important;border-radius:12px!important;background:#fff!important;overflow:hidden!important}
+html body #content .hr-pay-more-h:not(#_):not(#__){display:flex!important;align-items:center!important;gap:8px!important;width:100%!important;height:38px!important;padding:0 12px!important;border:0!important;background:#fff!important;cursor:pointer!important;font-family:inherit!important;font-size:12px!important;font-weight:800!important;color:#0f2a52!important;text-align:right!important}
+html body #content .hr-pay-more-h:hover:not(#_):not(#__){background:#f7f9fc!important}
+html body #content .hr-pay-more-t:not(#_):not(#__){color:#0f2a52!important;opacity:.9!important;white-space:nowrap!important}
+html body #content .hr-pay-more-s:not(#_):not(#__){margin-inline-start:auto!important;font-size:11.5px!important;font-weight:700!important;color:#64748b!important;white-space:nowrap!important;overflow:hidden!important}
+html body #content .hr-pay-more-b:not(#_):not(#__){display:none!important;padding:2px 12px 12px!important;border-top:1px solid #eef2f7!important}
+html body #content .hr-pay-more.open .hr-pay-more-b:not(#_):not(#__){display:block!important}
+html body #content .hr-pay-more.open .hr-pay-coshare:not(#_):not(#__){margin-top:10px!important}
+html body #content .hr-pay-card.hr-pay-tall:not(#_):not(#__){max-height:calc(100vh - 330px)!important}
+@media (max-width:700px){html body #content .hr-pay-more-s:not(#_):not(#__){display:none!important}}
+@media print{html body #content .hr-pay-more-h:not(#_):not(#__){display:none!important}html body #content .hr-pay-more-b:not(#_):not(#__){display:block!important}}
+</style>
+<script id="gz76p-more-js">
+/* gz76p: فتح/قفل سطر «التفاصيل» تحت جدول الرواتب — دالة عامة عشان تفضل شغالة بعد إعادة بناء HTML */
+window.igPayMoreToggle=function(btn){
+  var w=document.getElementById('igPayMore'); if(!w) return;
+  var on=w.classList.toggle('open'); window.__igPayMoreOpen=on;
+  var l=w.querySelector('.hr-pay-more-t');
+  if(l) l.textContent=on?'التفاصيل ▴':'التفاصيل ▾';
+  var c=document.querySelector('#content .hr-pay-card'); if(c) c.classList.toggle('hr-pay-tall',!on);
+  if(btn) btn.setAttribute('aria-expanded',on?'true':'false');
+};
+</script>
+<script id="gz76r-line-js">
+/* gz76r: سطر واحد مضغوط تحت عنوان «التشغيل» فيه الشهر/الفترة/حالة الموظف + الشيب + تحذير المزامنة كشيب صغير.
+   وشيل سطر «الفترة اتحددت أوتوماتيك». مفيش أي لمس للحسابات. */
+(function(){
+  /* 1) صفحات السلف الجديدة في القائمة الجانبية بتفتح الـmodals */
+  var _g=window.go;
+  if(typeof _g==="function"){
+    window.go=function(page){
+      if(page==="hrAdvPolicy"){ _g("hrAdvances"); setTimeout(function(){ try{ hrAdvPolicyForm(); }catch(_){ } },80); return; }
+      if(page==="hrAdvDirect"){ _g("hrAdvances"); setTimeout(function(){ try{ hrAdvForm(); }catch(_){ } },80); return; }
+      return _g.apply(this,arguments);
+    };
+  }
+  /* 2) ضغط المنطقة اللي فوق جدول الرواتب في سطر واحد */
+  var _v=window.viewHrPayroll;
+  if(typeof _v!=="function") return;
+  window.viewHrPayroll=function(){
+    var out=_v.apply(this,arguments);
+    if(typeof out!=="string") return out;
+    try{
+      var tmp=document.createElement('div'); tmp.innerHTML=out;
+      var filters=tmp.querySelector('.hr-pay-filters');
+      var h2=tmp.querySelector('h2');
+      if(!filters||!h2) return out;
 
+      /* شيل سطر «اتحددت أوتوماتيك» وحوّل تنبيه «مفيش فترة» لشيب صغير */
+      var notes=[].slice.call(tmp.querySelectorAll('.ig-per-note'));
+      var noPer=null;
+      notes.forEach(function(n){
+        var t=String(n.textContent||'');
+        if(t.indexOf('اتحددت أوتوماتيك')>=0){ n.parentNode.removeChild(n); }
+        else { noPer=t.replace(/^[^\w\u0600-\u06FF]+/,'').trim(); n.parentNode.removeChild(n); }
+      });
+
+      /* تحذير المزامنة: من بلوك كامل لشيب صغير بنص مختصر */
+      var warn=null;
+      var kids=[].slice.call(tmp.children);
+      kids.forEach(function(el){
+        if(el.classList&&el.classList.contains('chip')&&el.classList.contains('warn')&&!warn) warn=el;
+      });
+      var warnFull='', warnBtns=[];
+      if(warn){
+        warnFull=String(warn.textContent||'').replace(/\s+/g,' ').trim();
+        warnBtns=[].slice.call(warn.querySelectorAll('button'));
+        warn.parentNode.removeChild(warn);
+      }
+
+      var line=document.createElement('div'); line.className='hr-pay-line';
+      [].slice.call(filters.querySelectorAll('.fld')).forEach(function(f){ line.appendChild(f); });
+      var chips=filters.querySelector('.hr-pay-chips');
+      if(chips) line.appendChild(chips);
+      filters.parentNode.removeChild(filters);
+
+      if(warn){
+        var wc=document.createElement('span'); wc.className='chip warn hr-pay-sync';
+        wc.textContent='⚠ غير متزامن مع السيرفر'; wc.title=warnFull;
+        var holder=document.createElement('span'); holder.className='hr-pay-syncw'; holder.appendChild(wc);
+        warnBtns.forEach(function(b){ holder.appendChild(b); });
+        line.appendChild(holder);
+      }
+      if(noPer){
+        var nc=document.createElement('span'); nc.className='chip hr-pay-noper'; nc.textContent='ℹ '+noPer;
+        line.appendChild(nc);
+      }
+      h2.parentNode.insertBefore(line, h2.nextSibling);
+      return tmp.innerHTML;
+    }catch(_){ return out; }
+  };
+})();
+</script>
+<style id="gz76r-line-css">
+html body #content .hr-pay-line:not(#_):not(#__){display:flex!important;flex-wrap:wrap!important;align-items:center!important;gap:8px!important;padding:6px 10px!important;background:#f7f9fc!important;border:1px solid #dfe6ef!important;border-radius:10px!important;margin:0 0 10px!important}
+html body #content .hr-pay-line .fld:not(#_):not(#__){display:flex!important;align-items:center!important;gap:6px!important;margin:0!important;min-width:0!important}
+html body #content .hr-pay-line .fld>span:not(#_):not(#__){font-size:10.5px!important;font-weight:800!important;color:#0f2a52!important;white-space:nowrap!important}
+html body #content .hr-pay-line .fld .inp:not(#_):not(#__){height:30px!important;min-height:30px!important;font-size:12px!important;padding:0 8px!important;border-radius:8px!important;width:auto!important;min-width:120px!important;max-width:150px!important}
+html body #content .hr-pay-line .hr-pay-chips:not(#_):not(#__){margin-inline-start:auto!important;display:flex!important;align-items:center!important;gap:6px!important;flex-wrap:wrap!important}
+html body #content .hr-pay-line .chip:not(#_):not(#__){font-size:10.5px!important;padding:3px 8px!important;margin:0!important;white-space:nowrap!important;display:inline-block!important}
+html body #content .hr-pay-line .hr-pay-syncw:not(#_):not(#__){display:inline-flex!important;align-items:center!important;gap:4px!important}
+html body #content .hr-pay-line .hr-pay-syncw .btn:not(#_):not(#__){height:24px!important;min-height:24px!important;font-size:10.5px!important;padding:0 8px!important;border-radius:7px!important}
+@media (max-width:820px){html body #content .hr-pay-line:not(#_):not(#__){gap:6px!important}html body #content .hr-pay-line .fld:not(#_):not(#__){flex:1 1 100%!important}html body #content .hr-pay-line .fld .inp:not(#_):not(#__){max-width:none!important;flex:1!important}}
+</style>
+<style id="gz76t-cust-kind-css">
+/* gz76t: في وضع «تحويل العهدة» مفيش بند مصروف ولا توزيع على فواتير مورد — الحقول دي بتتخفي */
+html body #modalBackdrop .modal.ig-cust-mode #tx_allocBlock:not(#_):not(#__),
+html body #modalBackdrop .modal.ig-cust-mode #tx_expItemWrap:not(#_):not(#__){display:none!important}
+</style>
+<script id="gz76t-cust-kind-js">
+/* gz76t: «تحويل العهدة» كنوع حركة في شاشة إضافة الحركة — بيستخدم نفس مسار التحويل إلى عهدة الموجود
+   (سجل تحويل + حركة وارد في العهدة + قيد واحد متوازن: من ح/ العهدة مدين إلى ح/ البنك أو الخزنة دائن). */
+(function(){
+  window.igCustBlock=function(){
+    var accs=((typeof custodyCache!=="undefined"&&custodyCache.accounts)||[]).filter(function(a){return a&&a.is_active!==false;});
+    var opts=accs.map(function(a){ return '<option value="'+escapeAttr(a.code)+'">💼 '+escapeHtml(String(a.code||"")+' — '+String(a.owner_name||a.name||""))+'</option>'; }).join("");
+    return '<div id="tx_custWrap" class="tx-gl" style="display:none">'
+      +'<div class="fld" style="margin:10px 0 8px"><label>العهدة اللي هيحوّل عليها *</label>'
+      +'<select class="inp" id="tx_custSel"><option value="">— اختر العهدة —</option>'+opts+'</select></div>'
+      +'<div class="tx-gl-hint" id="txCustHint">🔗 تحويل إلى عهدة: بيتعمل حركة وارد في العهدة مربوطة بالحركة دي، والقيد المحاسبي واحد متوازن: <b>من ح/العهدة (مدين)</b> ← <b>ح/البنك أو الخزنة (دائن)</b>. الحركة بتظهر في كشف البنك وكشف العهدة.</div>'
+      +'</div>';
+  };
+  window.igFillCustSel=function(){
+    var el=document.getElementById('tx_custSel'); if(!el) return;
+    var cur=el.value;
+    var accs=((typeof custodyCache!=="undefined"&&custodyCache.accounts)||[]).filter(function(a){return a&&a.is_active!==false;});
+    el.innerHTML='<option value="">— اختر العهدة —</option>'+accs.map(function(a){ return '<option value="'+escapeAttr(a.code)+'">💼 '+escapeHtml(String(a.code||"")+' — '+String(a.owner_name||a.name||""))+'</option>'; }).join("");
+    if(cur) el.value=cur;
+  };
+  function showCust(on){
+    var c=document.getElementById('tx_custWrap'); if(c) c.style.display=on?'':'none';
+    try{ var _md=document.querySelector('#modalBackdrop .modal'); if(_md) _md.classList.toggle('ig-cust-mode',!!on); }catch(_){}
+    try{
+      var m=document.getElementById('tx_method');
+      if(on&&m){
+        if(!m.value){
+          var bk=document.getElementById('tx_bank'), hasBank=!!(bk&&bk.options&&bk.options.length>1);
+          m.value=hasBank?'transfer':'cash'; m.dataset.gz76tAuto='1';
+          if(typeof txToggleFields==='function'){ try{ txToggleFields(); }catch(_){} }
+        }
+        var rn=document.getElementById('tx_refNoLabel'); if(rn) rn.textContent='رقم المرجع / الشيك';
+      } else if(!on&&m&&m.dataset.gz76tAuto){ m.value=''; delete m.dataset.gz76tAuto; if(typeof txToggleFields==='function'){ try{ txToggleFields(); }catch(_){} } }
+    }catch(_){}
+    if(on){ try{ var ei=document.getElementById('tx_expItemWrap'); if(ei) ei.style.setProperty('display','none','important');
+                   if(ei) ei.dataset.gz76tHide='1';
+                   var ab=document.getElementById('tx_allocBlock'); if(ab) ab.style.setProperty('display','none','important'); if(ab) ab.dataset.gz76tHide='1'; }catch(_){} }
+    else{ try{ var ei2=document.getElementById('tx_expItemWrap'); if(ei2&&ei2.dataset.gz76tHide){ ei2.style.removeProperty('display'); delete ei2.dataset.gz76tHide; }
+                    var ab2=document.getElementById('tx_allocBlock'); if(ab2&&ab2.dataset.gz76tHide){ ab2.style.removeProperty('display'); delete ab2.dataset.gz76tHide; }
+                    if(typeof txToggleFields==='function'){ try{ txToggleFields(); }catch(_){} } }catch(_){} }
+    var g=document.getElementById('tx_glWrap'); if(g&&on) g.style.display='none';
+    var t=document.getElementById('tx_glTargetWrap'); if(t&&on) t.style.display='none';
+    var a=document.getElementById('tx_amountWrap'); if(a) a.style.display='';
+    var p=document.getElementById('tx_partyWrap'); if(p) p.style.display=on?'none':'';
+  }
+  /* gz76t: في مجموعة أنواع الحركة، الذهبي بيعلّم النوع المختار. لما «تحويل العهدة» يتختار ننقل الذهبي عليه
+     (ونرجّعه زي الأصل بالظبط لما يتغيّر النوع) — من غير ما نلمس أي زر بره المجموعة دي. */
+  function paintCust(on){
+    var btns=[].slice.call(document.querySelectorAll('.tx-kind-btn'));
+    for(var i=0;i<btns.length;i++){ var b=btns[i]; if(!b.classList.contains('igx-b')) continue;
+      var k=b.getAttribute('data-kind');
+      if(on){ if(k==='cust'){ b.classList.remove('igx-bn'); b.classList.add('igx-bg'); } else { b.classList.remove('igx-bg'); b.classList.add('igx-bn'); } }
+      else { if(k==='cust'){ b.classList.remove('igx-bg'); b.classList.add('igx-bn'); } else if(k==='gl'){ b.classList.remove('igx-bn'); b.classList.add('igx-bg'); } }
+    }
+  }
+  var _kc=window.txKindChanged;
+  window.txKindChanged=function(k){
+    if(k==='cust'){
+      window.__txKind='cust';
+      var btns=document.querySelectorAll('.tx-kind-btn');
+      for(var i=0;i<btns.length;i++){ btns[i].classList.toggle('on', btns[i].getAttribute('data-kind')==='cust'); }
+      showCust(true);
+      try{ paintCust(true); }catch(_){}
+      try{ var _nb=document.getElementById('txSaveNewBtn'); if(_nb){ _nb.dataset.gz76tHide='1'; _nb.style.setProperty('display','none','important'); } }catch(_){}
+      try{ var _ld=false; try{ _ld=!!(typeof custodyCache!=="undefined"&&custodyCache&&custodyCache.loaded); }catch(_e){ _ld=false; }
+        if(!_ld && typeof custodyLoad==='function') custodyLoad().then(function(){ window.igFillCustSel(); }).catch(function(){}); }catch(_){ }
+      window.igFillCustSel();
+      return;
+    }
+    showCust(false);
+    try{ paintCust(false); }catch(_){}
+    try{ var _nb2=document.getElementById('txSaveNewBtn'); if(_nb2&&_nb2.dataset.gz76tHide){ _nb2.style.removeProperty('display'); delete _nb2.dataset.gz76tHide; } }catch(_){}
+    var r=(typeof _kc==='function')?_kc.apply(this,arguments):undefined;
+    return r;
+  };
+  window.igTxCustSave=function(){
+    var g=function(id){ var e=document.getElementById(id); return e?e.value:''; };
+    var date=g('tx_date'), amt=Math.round((+g('tx_amount')||0)*100)/100, ref=g('tx_refNo'), notes=g('tx_notes'), cust=g('tx_custSel');
+    var bank=g('tx_bank'), cash=g('tx_treasury');
+    var kind=bank?'bank':(cash?'safe':'');
+    if(!kind){ toast('اختر البنك أو الخزنة المحوّل منها',true); return false; }
+    var code=kind==='bank'?bank:cash;
+    if(!cust){ toast('اختر العهدة اللي هيحوّل عليها',true); return false; }
+    if(!(amt>0)){ toast('اكتب قيمة صحيحة أكبر من صفر',true); return false; }
+    var post=!!window.__txSavePost; window.__txSavePost=false;
+    if(typeof trfCustSave!=='function'){ toast('مسار التحويل غير متاح',true); return false; }
+    trfCustSave(null,{tcDate:date, tcFrom:kind+'|'+code, tcTo:cust, tcAmount:amt, tcRef:ref, tcNotes:notes, __post:post});
+    return true;
+  };
+  var _cm=window.confirmModal;
+  if(typeof _cm==='function'){
+    window.confirmModal=function(){
+      try{
+        if(window.__txKind==='cust' && document.getElementById('modalBackdrop') && document.getElementById('tx_custWrap')){
+          window.igTxCustSave();
+          return;
+        }
+      }catch(_){ }
+      return _cm.apply(this,arguments);
+    };
+  }
+})();
+</script>
