@@ -53990,22 +53990,33 @@ html body:not(#_) #content .tx-page table td{height:auto!important}
 <script>
 /* ضبط ارتفاع جدول التحصيل/المدفوع على مساحة الشاشة الفعلية: السكرول الأفقي وصف الإجمالي يفضلوا ظاهرين تحت */
 (function(){
-  let raf=0;
-  function fit(){ raf=0; try{
+  let raf=0, _fitBusy=false;
+  function fit(){ raf=0; if(_fitBusy) return; _fitBusy=true; try{
     if(window.innerWidth<901) return;
     document.querySelectorAll("#content .tx-page .tbl-wrap").forEach(w=>{
       const top=w.getBoundingClientRect().top; if(top<=0&&!w.offsetParent) return;
       if(w.querySelector(".fa3-tbl")){ const _k=window.innerWidth+"x"+window.innerHeight+"|"+Math.round(top-(document.getElementById("content")||document.body).getBoundingClientRect().top+((document.getElementById("content")||{}).scrollTop||0)); if(w.dataset.fitKey===_k) return; w.dataset.fitKey=_k; }
       const _c=document.getElementById("content"),_cr=_c?_c.getBoundingClientRect():null;
       const h=_c?Math.max(220,Math.floor(_c.clientHeight-(parseFloat(getComputedStyle(_c).paddingBottom)||0)-(top-_cr.top+_c.scrollTop)-4-(()=>{let x=0,n=w.nextElementSibling;while(n){x+=n.offsetHeight+8;n=n.nextElementSibling;}return x;})())):Math.max(220,Math.floor(window.innerHeight-top-14));
-      if(w.style.maxHeight!==h+"px"){ const _t=w.scrollTop,_l=w.scrollLeft; w.style.maxHeight=h+"px"; if(w.scrollTop!==_t) w.scrollTop=_t; if(w.scrollLeft!==_l) w.scrollLeft=_l; }
+      // تفاوت 3px ما يُعدَّش — يمنع الاهتزاز لما بتظهر/تختفي شريط التمرير العمودي
+      const cur=parseInt(w.style.maxHeight,10)||0;
+      if(Math.abs(cur-h)>=3){ const _t=w.scrollTop,_l=w.scrollLeft; w.style.maxHeight=h+"px"; if(w.scrollTop!==_t) w.scrollTop=_t; if(w.scrollLeft!==_l) w.scrollLeft=_l; }
     });
-  }catch(e){} }
-  function q(){ if(!raf) raf=requestAnimationFrame(fit); }
+  }catch(e){} finally{ _fitBusy=false; } }
+  function q(){ if(_fitBusy) return; if(!raf) raf=requestAnimationFrame(fit); }
   window.addEventListener("resize",q);
   const c=document.getElementById("content")||document.body;
-  new MutationObserver(q).observe(c,{childList:true,subtree:true});
-  setInterval(q,1500); setTimeout(q,300);
+  // نراقب إضافة/إزالة العناصر فقط ونتجاهل كل حاجة جوة .tbl-wrap عشان ما نعملش لوب
+  const _mo=new MutationObserver(muts=>{
+    if(_fitBusy) return;
+    for(const m of muts){
+      const t=m.target;
+      if(t && t.closest && t.closest(".tbl-wrap")) continue;   // تغييرات داخل الجدول نفسه لا تستدعي إعادة فيت
+      return q();
+    }
+  });
+  _mo.observe(c,{childList:true,subtree:true});
+  setInterval(q,3000); setTimeout(q,300);
 })();
 </script>
 <script>
@@ -60230,7 +60241,7 @@ function hrOrgLeaves(){ const o=(typeof faData!=="undefined"&&faData.orgs)||[]; 
   return o.filter(x=>!par.has(x.id)).map(x=>({id:x.id,code:x.code,name:x.name,path:path(x)})).sort((a,b)=>String(a.code).localeCompare(String(b.code),"en",{numeric:true})); }
 function viewHrAdvances(){
   return `<h2>سلف الموظفين</h2>${hrLocalNote()}${hrAdvDueWarnHtml()}
-  <div class="toolbar no-print"><button class="btn primary" onclick="hrAdvRequestForm()" ${state.hrEmployees.length?"":"disabled"}>+ طلب سلفة</button> ${isAdmin()?`<button class="btn ghost" onclick="hrAdvForm()" ${state.hrEmployees.length?"":"disabled"} title="للمدير فقط: تسجيل سلفة مباشرة بالطريقة القديمة (بدون دورة طلب واعتماد)">+ سلفة مباشرة (مدير)</button>`:""}</div>
+  <div class="toolbar no-print"><button class="btn primary" onclick="hrAdvRequestForm()" ${state.hrEmployees.length?"":"disabled"}>+ طلب سلفة</button> <button class="btn ghost" onclick="hrAdvFormPrint()" title="نموذج السلفة الرسمي — كل السلف في القائمة، كل سلفة في صفحة">🖨 طباعة نموذج السلف</button> ${isAdmin()?`<button class="btn ghost" onclick="hrAdvForm()" ${state.hrEmployees.length?"":"disabled"} title="للمدير فقط: تسجيل سلفة مباشرة بالطريقة القديمة (بدون دورة طلب واعتماد)">+ سلفة مباشرة (مدير)</button>`:""}</div>
   <div class="card hr-adv-card"><table class="hr-adv-tbl"><thead><tr><th>الموظف</th><th>التاريخ</th><th>المبلغ</th><th>العهدة / الخزنة / البنك</th><th>رقم السلفة</th><th>حساب السلفة</th><th>عدد الأقساط</th><th>قيمة القسط</th><th>بداية الاحتساب</th><th>نهاية السلفة</th><th>البيان</th><th>القيد</th><th></th></tr></thead><tbody>
   ${(state.hrAdvances||[]).map(a=>{
     const _inst=(a.installments||[]);
@@ -60241,7 +60252,7 @@ function viewHrAdvances(){
     return `<tr><td class="c-emp" data-l="الموظف">${escapeHtml(hrEmpName(a.empId))}</td><td class="c-date" data-l="التاريخ">${a.date}</td><td class="c-amt" data-l="المبلغ">${fmt(a.amount)}</td><td class="c-src" data-l="المصدر">${escapeHtml(hrAdvSourceShort(a))}</td><td class="c-no" data-l="رقم السلفة"><b style="color:#92400e">${escapeHtml(hrAdvNoFull(a)||"—")}</b>${hrAdvTypeText(a)?`<div style="font-size:10.5px;color:#6b7280;font-weight:700">${escapeHtml(hrAdvTypeText(a))}</div>`:``}</td><td class="c-acc" data-l="حساب السلفة">${escapeHtml(a.accountName||"")}</td><td class="c-inst-n" data-l="عدد الأقساط" style="text-align:center;font-weight:800;color:#78540a">${_n||'—'}</td><td class="c-inst-amt" data-l="قيمة القسط" style="text-align:left;direction:ltr;font-weight:700">${_amt?fmt(_amt):'—'}</td><td class="c-inst-st" data-l="بداية الاحتساب" style="font-size:11.5px">${escapeHtml(_st||"—")}</td><td class="c-inst-end" data-l="نهاية السلفة" style="font-size:11.5px">${escapeHtml(_end||"—")}</td><td class="c-note" data-l="البيان">${escapeHtml(a.note||"")}</td>
   <td class="c-st" data-l="الحالة">${(()=>{const _ge=(typeof igAdvEntryOf==="function"?igAdvEntryOf(a):null);if(_ge)return igAdvEntryChip(_ge);return (a.status==="requested"?'<span class="chip warn">طلب بانتظار الاعتماد</span>':a.status==="approved"?'<span class="chip ok">معتمدة، بانتظار الصرف</span>':a.status==="rejected"?'<span class="chip" style="background:#fde8e6;color:#c4382b">مرفوضة</span>':a.status==="disbursed"?(()=>{const _e=(typeof igAdvEntryOf==="function"?igAdvEntryOf(a):null);if(_e)return igAdvEntryChip(_e);return `<span class="chip ok">${a.source==="custody"?"مصروفة من العهدة":"مصروفة"}</span>`;})():a.postedEntryNo?(()=>{const _e=(typeof igAdvEntryOf==="function"?igAdvEntryOf(a):null);return _e?igAdvEntryChip(_e):`<span class="chip ok">قيد ${escapeHtml(String(a.postedEntryNo))}</span>`;})():'<span class="chip warn">غير مُرحّل</span>');})()}</td>
   <td class="c-act no-print">${(()=>{
-    let btns="";
+    let btns=`<button class="btn ghost sm" onclick="hrAdvFormPrint('${a.id}')" title="طباعة نموذج السلفة">🖨</button> `;
     if(a.status==="requested"){
       btns+=`<button class="btn sm primary" onclick="hrAdvDecide('${a.id}','approved')">اعتماد</button> <button class="btn ghost sm" onclick="hrAdvDecide('${a.id}','rejected')">رفض</button>`;
     } else if((typeof hrAdvCustodyEntryId==="function"?hrAdvCustodyEntryId(a):(a.custodyEntryId||((a.custodyEntryIds||[]).slice(-1)[0]))) && !(typeof igAdvEntryOf==="function"?igAdvEntryOf(a):null)){
@@ -79856,6 +79867,7 @@ if(b.matches(EXC)||b.closest(EXC)||b.getAttribute('aria-pressed')==='true'||b.cl
 if(b.closest('th')||b.offsetHeight>60||b.querySelector('div,p,h1,h2,h3,h4,img,svg')){b.__igxB=1;continue}b.__igxB=1;var cl=['igx-b',variant(b)];if(b.closest('td'))cl.push('igx-flat');else if(b.classList.contains('sm')||b.closest('.si-bar,.sales-inst-head,.os-head,.vcl-head,.page-head,.modal .mfoot,.ig-dlg-f'))cl.push('igx-mini');
 for(var k=0;k<cl.length;k++)b.classList.add(cl[k]);}}
 function grp(){var gs=document.querySelectorAll('button.igx-bg:not(.igx-flat)');for(var i=0;i<gs.length;i++){var p=gs[i].parentElement;if(!p||p.__igxG)continue;var kids=p.children,n=0,bt=0,k;for(k=0;k<kids.length;k++){if(kids[k].tagName==='BUTTON'){bt++;if(kids[k].classList.contains('igx-bg'))n++}}if(n<3)continue;p.__igxG=1;var keep=null;for(k=0;k<kids.length;k++){if(kids[k].classList.contains('igx-bg')&&kids[k].classList.contains('primary')){keep=kids[k];break}}if(!keep){for(k=0;k<kids.length;k++){if(kids[k].classList.contains('igx-bg')){keep=kids[k];break}}}for(k=0;k<kids.length;k++){var b=kids[k];if(b!==keep&&b.classList.contains('igx-bg')){b.classList.remove('igx-bg');b.classList.add('igx-bn')}}}}
+window.igSkin=function(){try{tag();grp()}catch(e){}};
 var q=0;function sched(){if(q)return;q=1;setTimeout(function(){q=0;try{tag();grp()}catch(e){}},40)}
 function start(){tag();grp();new MutationObserver(sched).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['class']})}
 if(document.body)start();else document.addEventListener('DOMContentLoaded',start)})();
@@ -83960,6 +83972,166 @@ html body #content .hr-pay-line .hr-pay-syncw .btn:not(#_):not(#__){height:24px!
 html body #modalBackdrop .modal.ig-cust-mode #tx_allocBlock:not(#_):not(#__),
 html body #modalBackdrop .modal.ig-cust-mode #tx_expItemWrap:not(#_):not(#__){display:none!important}
 </style>
+<style id="gz76w-stable-css">
+/* gz76w: تثبيت شاشات التحصيل/المدفوع/الحركة البنكية — مكان العناصر محجوز قبل أي تحميل،
+   ومفيش تغيّر في ارتفاع الصفوف بعد أول رسم، ومفيش ظهور/اختفاء لسكرول بار الصفحة. */
+html{scrollbar-gutter:stable}
+html body #content:not(#_):not(#__){scrollbar-gutter:stable}
+html body #content .tx-page .tx-kpis:not(#_):not(#__){min-height:52px}
+@media (min-width:641px){
+  html body #content .tx-page table tbody tr:not(#_):not(#__) td:not(#_):not(#__){height:45px!important;min-height:45px!important}
+}
+html body #content .tx-page .tx-bar:not(#_):not(#__){min-height:44px}
+@media (max-width:640px){
+  html body #content .tx-page .tx-kpis:not(#_):not(#__){min-height:0}
+  html body #content .tx-page table tbody tr:not(#_):not(#__) td:not(#_):not(#__){height:47px!important;min-height:47px!important;line-height:1.35}
+}
+</style>
+<script id="gz76w-stable-js">
+/* gz76w: تمرير «شكل الأزرار» (tag/grp) بيحصل بعد 40ms من الرسم، فكان بيكبّر صفوف الجدول
+   والشاشة تتحرك بعد ما تظهر. الحل: نطبق نفس التمرير فورًا بعد كل رسم للتحصيلات/المدفوعات. */
+(function(){
+  function skin(){ try{ if(typeof window.igSkin==="function") window.igSkin(); }catch(_){ } }
+  ["renderTreasury","renderTreasuryAccountStatement"].forEach(function(fn){
+    var orig=window[fn];
+    if(typeof orig!=="function") return;
+    window[fn]=function(){ var r=orig.apply(this,arguments); skin(); return r; };
+  });
+  var _go=window.go;
+  if(typeof _go==="function"){
+    window.go=function(page){
+      var r=_go.apply(this,arguments);
+      if(page==="receipts"||page==="payments"||page==="treasuryTransfer"){ skin(); }
+      return r;
+    };
+  }
+})();
+</script>
+<script id="gz76u-advform-js">
+/* gz76u: نموذج السلفة الرسمي (ADVANCE APPLICATION FORM) — طباعة A4 أبيض/أسود، صفحة لكل سلفة،
+   هيدر وفوتر متكرر، بلوك توقيعات (المستلم / مدير الحسابات) في آخر الصفحة عند الفوتر. */
+(function(){
+  function esc(s){ return String(s==null?"":s).replace(/[&<>"']/g,function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
+  var AR_MONTHS=["يناير","فبراير","مارس","أبريل","مايو","يونيو","يوليو","أغسطس","سبتمبر","أكتوبر","نوفمبر","ديسمبر"];
+  function dmy(v){ var s=String(v||"").slice(0,10); if(!/^\d{4}-\d{2}-\d{2}$/.test(s)) return s; var p=s.split("-"); return p[2]+"-"+p[1]+"-"+p[0]; }
+  function monthAr(v){ var s=String(v||"").slice(0,10); if(!/^\d{4}-\d{2}/.test(s)) return ""; var y=s.slice(0,4), m=+s.slice(5,7); return (AR_MONTHS[m-1]||"")+(y?" "+y:""); }
+  function co(){ try{ var n=(typeof glCurrentCompanyName==="function")?glCurrentCompanyName():""; return n||"الشركة"; }catch(_){ return "الشركة"; } }
+  function pad2(n){ return (n<10?"0":"")+n; }
+  function meta(){ var d=new Date(); var date=pad2(d.getDate())+"-"+pad2(d.getMonth()+1)+"-"+d.getFullYear();
+    var h=d.getHours(), ap=(h<12?"\u0635":"\u0645"), h12=h%12; if(h12===0) h12=12;
+    var t=pad2(h12)+":"+pad2(d.getMinutes())+":"+pad2(d.getSeconds())+" "+ap;
+    return {date:date,time:t}; }
+
+  var CSS = [
+    "@page{size:A4 portrait;margin:11mm 10mm 9mm}",
+    "*{box-sizing:border-box}",
+    "html,body{margin:0;padding:0;background:#fff;color:#000}",
+    "body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;font-size:10.5pt;-webkit-print-color-adjust:exact;print-color-adjust:exact}",
+    ".pg{display:flex;flex-direction:column;min-height:276mm;break-after:page;page-break-after:always}",
+    ".pg:last-child{break-after:auto;page-break-after:auto}",
+    ".hd{display:flex;justify-content:space-between;align-items:flex-start;gap:8mm;border-bottom:1.1pt solid #000;padding-bottom:2mm;margin-bottom:3.4mm}",
+    ".hd .co{font-size:12.5pt;font-weight:800;line-height:1.3}",
+    ".hd .frm{font-size:10pt;font-weight:800;margin-top:1mm}",
+    ".hd .en{font-size:11.5pt;font-weight:800;letter-spacing:.35pt;direction:ltr;text-align:left}",
+    ".hd .mt{font-size:8pt;margin-top:1.4mm;text-align:left;direction:rtl;white-space:nowrap}",
+    "table.fm{width:100%;border-collapse:collapse}",
+    "table.fm td{border:.9pt solid #000;padding:1.9mm 2.2mm;height:9.4mm;vertical-align:middle;font-size:10pt}",
+    "table.fm td.lb{font-weight:800;white-space:nowrap;background:#fff;padding-inline-end:3mm}",
+    "table.fm td.v{text-align:center;font-weight:700;font-variant-numeric:tabular-nums;min-width:26mm}",
+    "table.fm td.num{direction:ltr}",
+    ".ds{display:flex;flex-direction:column;flex:0 0 auto;border:.9pt solid #000;border-top:0}",
+    ".ds .dl{border-bottom:.9pt solid #000;padding:1.7mm 2.2mm;font-weight:800;font-size:10pt}",
+    ".ds .dv{padding:2.6mm 3mm;font-size:10.5pt;line-height:1.75;white-space:pre-wrap;min-height:32mm}",
+    ".sg{display:flex;justify-content:space-between;gap:26mm;padding:9mm 6mm 0;margin-top:auto}",
+    ".sg .s{width:62mm;text-align:center}",
+    ".sg .ln{display:block;border-top:1pt dotted #000;height:0;margin-bottom:1.8mm}",
+    ".sg .lbl{font-size:9.5pt;font-weight:800}",
+    ".ft{display:flex;justify-content:space-between;align-items:center;border-top:.9pt solid #000;margin-top:5mm;padding-top:1.5mm;font-size:7.5pt}",
+    ".ft .pgno{direction:rtl;font-weight:700}",
+    "table.fm td.enl{direction:ltr;text-align:right}"
+  ].join("");
+
+  function row(lb,val,cls){ return '<tr><td class="lb">'+esc(lb)+'</td><td class="v '+(cls||"")+'">'+esc(val||"—")+'</td>'; }
+
+  window.hrAdvFormPageHtml=function(a,ix,total,m){
+    var e=(typeof hrEmp==="function"?hrEmp(a&&a.empId):null)||{};
+    var inst=Array.isArray(a&&a.installments)?a.installments:[];
+    var n=inst.length||(+((a&&a.instCount)||0));
+    var instAmt=(inst[0]&&inst[0].amount)||(a&&a.instAmount)||0;
+    var start=String((inst[0]&&inst[0].month)||(a&&a.instStart)||"").slice(0,10);
+    var type=(typeof hrAdvTypeName==="function"?hrAdvTypeName(a):"")||String((a&&a.advTypeNo)||"");
+    var no=(typeof hrAdvNoFull==="function"?hrAdvNoFull(a):"")||"—";
+    var acc=String((a&&a.accountCode)||(a&&a.accountName)||"")||"—";
+    var src=(typeof hrAdvSourceShort==="function"?hrAdvSourceShort(a):"")||"—";
+    var note=String((a&&a.note)||"").trim();
+    if(!note&&start) note="تُخصم من راتب "+monthAr(start);
+    var amtTxt=(typeof fmt==="function")?fmt((a&&a.amount)||0):String((a&&a.amount)||0);
+    var instTxt=(typeof fmt==="function")?fmt(instAmt||0):String(instAmt||0);
+    var dept=String(e.orgName||e.deptName||e.org||"")||"—";
+    var empNo=String(e.code||"")||"—";
+    var empName=String(e.name||"")||((typeof hrEmpName==="function")?hrEmpName(a&&a.empId):"")||"—";
+    var body=''
+      +'<div class="hd">'
+      +  '<div><div class="co">'+esc(co())+'</div><div class="frm">ملف السلف — رقم '+esc(no)+'</div></div>'
+      +  '<div><div class="en">ADVANCE APPLICATION FORM</div><div class="mt">تاريخ الطبع : <bdi dir="ltr">'+esc(m.date)+'</bdi> &nbsp;·&nbsp; التوقيت : <bdi dir="ltr">'+esc(m.time)+'</bdi> &nbsp;·&nbsp; الصفحة : <bdi dir="ltr">'+(ix+1)+' / '+total+'</bdi></div></div>'
+      +'</div>'
+      +'<table class="fm"><tbody>'
+      + '<tr>'
+      +   '<td class="lb">تاريخ السلفة :</td><td class="v num">'+esc(dmy(a&&a.date)||"—")+'</td>'
+      +   '<td class="lb enl">Date :</td><td class="v num">'+esc(dmy(a&&a.date)||"—")+'</td>'
+      + '</tr>'
+      + '<tr>'
+      +   '<td class="lb">القسم الإداري :</td><td class="v" colspan="3">'+esc(dept)+'</td>'
+      + '</tr>'
+      + '<tr>'
+      +   '<td class="lb">رقم الموظف :</td><td class="v num">'+esc(empNo)+'</td>'
+      +   '<td class="lb">اسم الموظف :</td><td class="v">'+esc(empName)+'</td>'
+      + '</tr>'
+      + '<tr>'
+      +   '<td class="lb">نوع السلفة :</td><td class="v">'+esc(type||"—")+'</td>'
+      +   '<td class="lb">تاريخ بداية الخصم :</td><td class="v num">'+esc(dmy(start)||"—")+'</td>'
+      + '</tr>'
+      + '<tr>'
+      +   '<td class="lb">قيمة السلفة :</td><td class="v num">'+esc(amtTxt)+'</td>'
+      +   '<td class="lb">عدد الأقساط :</td><td class="v num">'+esc(n?String(n):"—")+'</td>'
+      + '</tr>'
+      + '<tr>'
+      +   '<td class="lb">قيمة القسط الشهري :</td><td class="v num">'+esc(instTxt)+'</td>'
+      +   '<td class="lb">رقم الحساب :</td><td class="v num">'+esc(acc)+'</td>'
+      + '</tr>'
+      + '<tr>'
+      +   '<td class="lb">العهدة / المصدر :</td><td class="v" colspan="3">'+esc(src)+'</td>'
+      + '</tr>'
+      +'</tbody></table>'
+      +'<div class="ds"><div class="dl">البيان :</div><div class="dv">'+esc(note)+'</div></div>'
+      +'<div class="sg">'
+      +  '<div class="s"><span class="ln"></span><span class="lbl">المستلم</span></div>'
+      +  '<div class="s"><span class="ln"></span><span class="lbl">مدير الحسابات</span></div>'
+      +'</div>'
+      +'<div class="ft"><span>'+esc(co())+' — نموذج سلفة / ADVANCE APPLICATION FORM</span><span class="pgno">صفحة '+(ix+1)+' من '+total+'</span></div>';
+    return '<div class="pg">'+body+'</div>';
+  };
+
+  window.hrAdvFormDocHtml=function(list){
+    var arr=Array.isArray(list)?list:[];
+    var m=meta(), total=arr.length||1;
+    var pages=arr.map(function(a,i){ return window.hrAdvFormPageHtml(a,i,total,m); }).join("");
+    if(!pages) pages='<div class="pg"><div class="hd"><div><div class="co">'+esc(co())+'</div></div><div><div class="en">ADVANCE APPLICATION FORM</div></div></div><table class="fm"><tbody><tr><td class="v">مفيش سلف للطباعة</td></tr></tbody></table><div class="ds"><div class="dl">البيان :</div><div class="dv"></div></div><div class="ft"><span></span></div></div>';
+    var T='<'+'script>window.onload=function(){setTimeout(function(){try{window.print();}catch(e){}},350);};'+'<'+'/script>';
+    return '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>نموذج سلفة</title><style>'+CSS+'</style></head><body>'+pages+T+'</body></html>';
+  };
+
+  window.hrAdvFormPrint=function(id){
+    try{ if(typeof can==="function" && !can("hrAdvances","print")){ toast("ليس لديك صلاحية طباعة السلف","err"); return; } }catch(_){}
+    var list=((state&&state.hrAdvances)||[]).filter(function(a){ return a && a.status!=="deleted" && (!id || String(a.id)===String(id)); });
+    if(!list.length){ toast("مفيش سلف للطباعة",true); return; }
+    var html=window.hrAdvFormDocHtml(list);
+    var w=window.open("","_blank");
+    if(!w){ toast("فعّل النوافذ المنبثقة للطباعة",true); return; }
+    w.document.open(); w.document.write(html); w.document.close();
+  };
+})();
+</script>
 <script id="gz76t-cust-kind-js">
 /* gz76t: «تحويل العهدة» كنوع حركة في شاشة إضافة الحركة — بيستخدم نفس مسار التحويل إلى عهدة الموجود
    (سجل تحويل + حركة وارد في العهدة + قيد واحد متوازن: من ح/ العهدة مدين إلى ح/ البنك أو الخزنة دائن). */
