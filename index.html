@@ -6690,7 +6690,12 @@ const navGroups = [
     { id:"hrAdvTypes", icon:"💼", label:"أرقام السلف" },
     { sep:"تقارير السلف" },
     { id:"hrAdvReport", icon:"📋", label:"بيان السلف" },
-    { id:"hrAdvStatement", icon:"📄", label:"كشف حساب السلفة" }
+    { id:"hrAdvStatement", icon:"📄", label:"كشف حساب السلفة" },
+    { id:"hrAdvRepAging", icon:"📊", label:"أعمار السلف" },
+    { id:"hrAdvRepOverdue", icon:"⚠️", label:"السلف المتعثرة" },
+    { id:"hrAdvRepUpcoming", icon:"🗓", label:"الأقساط القادمة" },
+    { id:"hrAdvRepNoSched", icon:"❗", label:"سلف بدون جدول أقساط" },
+    { id:"hrAdvRepEmpStmt", icon:"👤", label:"كشف حساب موظف (سلف)" }
   ]},
   { id:"conSys", icon:"🏗", label:"نظام المقاولات", items:[
     { sep:"المناقصات" },
@@ -60830,6 +60835,21 @@ function hrAdvRequestForm(){
     const nm=(hrAdvSourceChoices(src).find(x=>x.code===code)||{}).name||"";
     const _t=(state.hrAdvTypes||[]).find(x=>x.id===document.querySelector("#hrqType").value);
     const rec={id:hrNewId("ha"),status:"requested",empId:document.querySelector("#hrqEmp").value,date:dt,amount:amt,source:src,sourceCode:code,sourceName:code+(nm?" — "+nm:""),sourceAccountId:"",accountId:"",accountName:"",advTypeId:_t?_t.id:"",advTypeNo:_t?_t.no:"",advTypeName:_t?_t.name:"",note:document.querySelector("#hrqNote").value.trim(),requestedBy:(curU()||{}).no||null,requestedByName:((curU()||{}).name)||"",requestedAt:new Date().toISOString(),appr:{status:"pending",level:0,log:[{act:"submit",by:((curU()||{}).no)||null,name:((curU()||{}).name)||"",at:new Date().toISOString()}]}};
+    /* إنشاء جدول الأقساط لو مفعّل في شاشة الطلب */
+    const _instOn=(document.querySelector("#hrqInstOn")||{}).checked;
+    if(_instOn){
+      const n=Math.max(1,+(document.querySelector("#hrqInstN")||{}).value||1);
+      const per=+(document.querySelector("#hrqInstAmt")||{}).value||Math.round((amt/n)*100)/100;
+      const st=(document.querySelector("#hrqInstStart")||{}).value||dt;
+      const monthsFor=(start,count)=>{const out=[];let [y,m]=start.split("-").map(x=>+x);for(let i=0;i<count;i++){out.push(y+"-"+String(m).padStart(2,"0"));m++;if(m>12){m=1;y++;}}return out;};
+      const months=monthsFor(st.slice(0,7)+"-01",n);
+      rec.installments=months.map((mo,i)=>{
+        const base=Math.round(per*100)/100;
+        const amount=i===n-1?Math.round((amt-base*(n-1))*100)/100:base;
+        return {month:mo,amount,deductedRun:""};
+      });
+      rec.instCount=n; rec.instAmount=per; rec.instStart=st;
+    }
     state.hrAdvances.push(rec); saveState(); igSyncPushBg("hrAdvances",rec); hrAudit("adv_request","طلب سلفة للموظف "+hrEmpName(rec.empId)+" بمبلغ "+fmt(rec.amount)); toast("تم تسجيل طلب السلفة، بانتظار الاعتماد"); go("hrAdvances"); return true; });
   window._hrReqSwap();
 }
@@ -60872,12 +60892,29 @@ async function hrAdvForm(){
     <div id="haTypeAcc" style="grid-column:1/-1;font-size:11.5px;color:var(--text-dim);margin:-4px 2px 0">الحساب بيتحدد أوتوماتيك من نوع السلفة</div>
     <label class="fld"><span>الموظف</span><select class="inp" id="haEmp">${(state.hrEmployees||[]).map(e=>`<option value="${e.id}">${escapeHtml(e.name)}</option>`).join("")}</select></label>
     <label class="fld"><span>التاريخ</span><input class="inp" id="haDate" type="date" value="${today()}"></label>
-    <label class="fld"><span>المبلغ</span><input class="inp" id="haAmt" type="number" step="any" min="0" value=""></label>
+    <label class="fld"><span>المبلغ</span><input class="inp" id="haAmt" type="number" step="any" min="0" value="" oninput="try{haSyncInst()}catch(e){}"></label>
     <label class="fld"><span>المصدر</span><select class="inp" id="haSrc" onchange="hrAdvSrcSwap()"><option value="cash">خزينة</option><option value="bank">بنك</option><option value="custody">عهدة</option></select></label>
     <label class="fld"><span>الخزنة / البنك / العهدة</span><select class="inp" id="haSrcName"></select></label>
     <label class="fld" style="grid-column:1/-1"><span>البيان</span><input class="inp" id="haNote"></label>
   </div>
-  <div class="chip warn" style="display:block;margin-top:8px">لا يُنشأ قيد عند الحفظ — الترحيل يتم بزر «ترحيل القيد» بعد المراجعة، ويتطلب مصدرًا مربوطًا بحساب</div>`,()=>{
+  <div style="margin-top:14px;padding:12px;background:#fffbea;border:1.5px solid #e6c36b;border-radius:10px">
+    <div style="font-weight:800;color:#78540a;margin-bottom:8px;font-size:13px">📅 جدولة الأقساط</div>
+    <label class="fld" style="display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-direction:row"><input type="checkbox" id="haInstOn" onchange="haToggleInst()"><span style="font-weight:700">تقسيم السلفة لأقساط شهرية تُخصم من الراتب</span></label>
+    <div id="haInstBox" style="display:none;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px">
+      <label class="fld"><span>عدد الأقساط *</span><input class="inp" id="haInstN" type="number" min="1" max="60" step="1" value="3" onchange="haSyncInst()"></label>
+      <label class="fld"><span>قيمة القسط</span><input class="inp" id="haInstAmt" type="number" min="0" step="0.01" oninput="haSyncInst(true)"></label>
+      <label class="fld"><span>تاريخ بداية الخصم</span><input class="inp" id="haInstStart" type="date" value="${(typeof hrAdvMonthEnd==='function'?hrAdvMonthEnd(today())||today():today())}" onchange="haSyncInst()"></label>
+      <label class="fld"><span>تاريخ نهاية السلفة</span><input class="inp" id="haInstEnd" disabled></label>
+    </div>
+  </div>
+  <div style="margin-top:10px;padding:10px 12px;background:#f0f6ff;border:1.5px solid #b8d2f0;border-radius:10px">
+    <div style="font-weight:800;color:#1e40af;margin-bottom:6px;font-size:13px">👥 الضامن (اختياري)</div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px">
+      <label class="fld"><span>الضامن 1</span><select class="inp" id="haGuar1"><option value="">— بدون —</option>${(state.hrEmployees||[]).map(e=>`<option value="${e.id}">${escapeHtml(e.name)}</option>`).join("")}</select></label>
+      <label class="fld"><span>الضامن 2</span><select class="inp" id="haGuar2"><option value="">— بدون —</option>${(state.hrEmployees||[]).map(e=>`<option value="${e.id}">${escapeHtml(e.name)}</option>`).join("")}</select></label>
+    </div>
+  </div>
+  <div class="chip warn" style="display:block;margin-top:8px">لا يُنشأ قيد عند الحفظ — الترحيل يتم بزر «ترحيل في النظامين» بعد المراجعة، ويتطلب مصدرًا مربوطًا بحساب</div>`,()=>{
     if(!can("hrAdvances","add")){ toast("لا تملك صلاحية الإضافة",true); return false; }
     const amt=+document.querySelector("#haAmt").value||0, dt=document.querySelector("#haDate").value;
     if(!(amt>0)){ toast("المبلغ يجب أن يكون أكبر من صفر",true); return false; }
@@ -60893,7 +60930,25 @@ async function hrAdvForm(){
       source:document.querySelector("#haSrc").value,sourceCode:srcSel.value,sourceName:srcOpt?srcOpt.textContent.replace(/\s*\(غير مربوط بحساب\)\s*$/,""):"",sourceAccountId:srcOpt?(srcOpt.dataset.acc||""):"",
       accountId:_t.accountId||"",accountCode:_t.accountCode||"",accountName:_t.accountName||"",
       advTypeId:_t.id,advTypeNo:_t.no||"",advTypeName:_t.name||"",
+      guarantor1Id:(document.querySelector("#haGuar1")||{}).value||"",
+      guarantor2Id:(document.querySelector("#haGuar2")||{}).value||"",
       note:document.querySelector("#haNote").value.trim()};
+    /* إنشاء جدول الأقساط لو مفعّل */
+    const _instOn=(document.querySelector("#haInstOn")||{}).checked;
+    if(_instOn){
+      const n=Math.max(1,+(document.querySelector("#haInstN")||{}).value||1);
+      const per=+(document.querySelector("#haInstAmt")||{}).value||Math.round((amt/n)*100)/100;
+      const st=(document.querySelector("#haInstStart")||{}).value||dt;
+      const monthsFor=(start,count)=>{const out=[];let [y,m]=start.split("-").map(x=>+x);for(let i=0;i<count;i++){out.push(y+"-"+String(m).padStart(2,"0"));m++;if(m>12){m=1;y++;}}return out;};
+      const months=monthsFor(st.slice(0,7)+"-01",n);
+      _haRec.installments=months.map((mo,i)=>{
+        const base=Math.round(per*100)/100;
+        /* القسط الأخير يستقبل الـrounding delta */
+        const amount=i===n-1?Math.round((amt-base*(n-1))*100)/100:base;
+        return {month:mo,amount,deductedRun:""};
+      });
+      _haRec.instCount=n; _haRec.instAmount=per; _haRec.instStart=st;
+    }
     const _post=!!window.__haPost; window.__haPost=false;
     state.hrAdvances.push(_haRec);
     saveState(); hrAudit("adv_direct","سلفة مباشرة (مدير) للموظف "+hrEmpName(_haRec.empId)+" بمبلغ "+fmt(_haRec.amount));
@@ -60908,6 +60963,56 @@ async function hrAdvForm(){
   hrAdvSrcSwap();
 }
 function hrAdvSrcSwap(){ if(window._hrAdvSwap) window._hrAdvSwap(); }
+
+/* مساعدات الأقساط في شاشة السلفة المباشرة */
+window.haToggleInst=function(){
+  const on=(document.querySelector("#haInstOn")||{}).checked;
+  const box=document.querySelector("#haInstBox"); if(box) box.style.display=on?"grid":"none";
+  if(on) haSyncInst();
+};
+window.haSyncInst=function(fromAmt){
+  const amt=+(document.querySelector("#haAmt")||{}).value||0;
+  const nEl=document.querySelector("#haInstN"), aEl=document.querySelector("#haInstAmt"), sEl=document.querySelector("#haInstStart"), eEl=document.querySelector("#haInstEnd");
+  if(!nEl||!aEl) return;
+  let n=Math.max(1,Math.round(+nEl.value||1));
+  if(fromAmt){
+    const per=+aEl.value||0;
+    if(per>0&&amt>0){ n=Math.max(1,Math.ceil(amt/per)); nEl.value=n; }
+  } else {
+    const per=Math.round((amt/n)*100)/100;
+    aEl.value=per||"";
+  }
+  /* احسب تاريخ النهاية = بداية + (n-1) شهر */
+  if(sEl&&eEl&&sEl.value){
+    const [yy,mm,dd]=sEl.value.split("-").map(x=>+x);
+    let y=yy, m=mm+(n-1); while(m>12){m-=12;y++;}
+    eEl.value=y+"-"+String(m).padStart(2,"0")+"-"+String(dd||1).padStart(2,"0");
+  }
+};
+/* مساعدات الأقساط في شاشة طلب السلفة */
+window.hrqToggleInst=function(){
+  const on=(document.querySelector("#hrqInstOn")||{}).checked;
+  const box=document.querySelector("#hrqInstBox"); if(box) box.style.display=on?"grid":"none";
+  if(on) hrqSyncInst();
+};
+window.hrqSyncInst=function(fromAmt){
+  const amt=+(document.querySelector("#hrqAmt")||{}).value||0;
+  const nEl=document.querySelector("#hrqInstN"), aEl=document.querySelector("#hrqInstAmt"), sEl=document.querySelector("#hrqInstStart"), eEl=document.querySelector("#hrqInstEnd");
+  if(!nEl||!aEl) return;
+  let n=Math.max(1,Math.round(+nEl.value||1));
+  if(fromAmt){
+    const per=+aEl.value||0;
+    if(per>0&&amt>0){ n=Math.max(1,Math.ceil(amt/per)); nEl.value=n; }
+  } else {
+    const per=Math.round((amt/n)*100)/100;
+    aEl.value=per||"";
+  }
+  if(sEl&&eEl&&sEl.value){
+    const [yy,mm,dd]=sEl.value.split("-").map(x=>+x);
+    let y=yy, m=mm+(n-1); while(m>12){m-=12;y++;}
+    eEl.value=y+"-"+String(m).padStart(2,"0")+"-"+String(dd||1).padStart(2,"0");
+  }
+};
 let hrAdvPosting=false;
 /* removed:hrAdvPostSrcRef */
 async function hrAdvPostOpen(id){
@@ -80885,37 +80990,57 @@ async function igAutoPoFromSale(so){
   if(typeof _va==="function"){
     window.viewHrAdvances=function(){
       let h=_va.apply(this,arguments); if(typeof h!=="string") return h;
-      /* استبدل toolbar كامل بشريط موحّد منظّم */
+      /* toolbar مبسّط: أزرار الأساسيات فقط. التقارير تم نقلها إلى قائمة السايد-بار "تقارير السلف". */
       const _adm=isAdmin();
       const newBar=`<div class="hr-adv-bar no-print">
         <div class="hr-adv-bar-primary">
           <button class="btn primary" onclick="hrAdvRequestForm()" ${state.hrEmployees.length?"":"disabled"}>➕ طلب سلفة جديد</button>
           ${_adm?`<button class="btn ghost" onclick="hrAdvForm()" ${state.hrEmployees.length?"":"disabled"} title="للمدير فقط: سلفة مباشرة بدون دورة طلب">➕ سلفة مباشرة (مدير)</button>`:""}
-        </div>
-        <div class="hr-adv-bar-reports">
-          <span class="hr-adv-bar-label">📊 التقارير:</span>
-          <button class="btn ghost sm" onclick="hrAdvRep('aging')" title="توزيع السلف حسب العمر">أعمار السلف</button>
-          <button class="btn ghost sm" onclick="hrAdvRep('overdue')" title="السلف اللي فيها أقساط متأخرة">متعثرة</button>
-          <button class="btn ghost sm" onclick="hrAdvRep('upcoming')" title="أقساط الـ3 شهور القادمة">أقساط قادمة</button>
-          <button class="btn ghost sm" onclick="hrAdvRep('nosched')" title="سلف بدون جدول أقساط">بدون جدول</button>
-          <button class="btn ghost sm" onclick="hrAdvEmpPick()" title="كشف حساب سلفة موظف">كشف موظف</button>
-          ${_adm?`<button class="btn ghost sm hr-adv-policy-btn" onclick="hrAdvPolicyForm()" title="إعداد سياسة السلف (للمدير)">⚙ سياسة السلف</button>`:""}
+          ${_adm?`<button class="btn ghost hr-adv-policy-btn" onclick="hrAdvPolicyForm()" title="إعداد سياسة السلف (للمدير)">⚙ سياسة السلف</button>`:""}
+          <span class="hr-adv-reports-hint">📊 التقارير متاحة في «الموارد البشرية ← تقارير السلف»</span>
         </div>
       </div>
       <style id="hr-adv-bar-css">
-        .hr-adv-bar{background:#fafbfd;border:1px solid #e3e8f0;border-radius:12px;padding:12px 14px;margin:10px 0 14px;display:flex;flex-direction:column;gap:10px}
+        .hr-adv-bar{background:#fafbfd;border:1px solid #e3e8f0;border-radius:12px;padding:12px 14px;margin:10px 0 14px}
         .hr-adv-bar-primary{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
         .hr-adv-bar-primary .btn{min-height:38px;padding:8px 16px;font-weight:800;font-size:13px}
-        .hr-adv-bar-reports{display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding-top:10px;border-top:1px dashed #d8dfe8}
-        .hr-adv-bar-label{font-size:12px;color:#546070;font-weight:800;margin-inline-end:8px}
-        .hr-adv-bar-reports .btn.sm{min-height:30px;padding:5px 12px;font-size:11.5px;background:#fff;border:1px solid #d8dfe8;color:#334155;font-weight:700}
-        .hr-adv-bar-reports .btn.sm:hover{background:#eef2f8;border-color:#b5c2d3}
-        .hr-adv-bar-reports .hr-adv-policy-btn{margin-inline-start:auto;background:#fff6dc!important;color:#92400e!important;border-color:#e6c36b!important}
-        @media(max-width:700px){.hr-adv-bar{padding:10px}.hr-adv-bar-primary .btn{flex:1;min-width:140px}.hr-adv-bar-reports .hr-adv-policy-btn{margin-inline-start:0;flex:1 1 100%;margin-top:4px}}
+        .hr-adv-bar-primary .hr-adv-policy-btn{background:#fff6dc!important;color:#92400e!important;border-color:#e6c36b!important}
+        .hr-adv-reports-hint{margin-inline-start:auto;font-size:11.5px;color:#64748b;background:#eef2f8;padding:5px 11px;border-radius:7px;font-weight:700}
+        @media(max-width:700px){.hr-adv-bar{padding:10px}.hr-adv-bar-primary .btn{flex:1;min-width:140px}.hr-adv-reports-hint{margin-inline-start:0;margin-top:6px;flex:1 1 100%;text-align:center}}
       </style>`;
-      /* شيل الـtoolbar القديم (base + سياسة السلف) واستبدله بالشريط الجديد */
       h=h.replace(/<div class="toolbar no-print">[\s\S]*?<\/div>/,newBar);
       return h;
+    };
+  }
+  /* ---- ربط صفحات التقارير الجديدة بالـmodals الموجودة ---- */
+  const _HR_ADV_REP_MAP={
+    hrAdvRepAging:"aging",
+    hrAdvRepOverdue:"overdue",
+    hrAdvRepUpcoming:"upcoming",
+    hrAdvRepNoSched:"nosched"
+  };
+  const _goOrig=window.go;
+  if(typeof _goOrig==="function"){
+    window.go=function(page){
+      if(page in _HR_ADV_REP_MAP){
+        _goOrig("hrAdvances");
+        setTimeout(()=>{ try{ hrAdvRep(_HR_ADV_REP_MAP[page]); }catch(_){} },60);
+        return;
+      }
+      if(page==="hrAdvRepEmpStmt"){
+        _goOrig("hrAdvances");
+        setTimeout(()=>{ try{ hrAdvEmpPick(); }catch(_){} },60);
+        return;
+      }
+      return _goOrig.apply(this,arguments);
+    };
+  }
+  /* السماح بالصلاحية لهذه الصفحات الوهمية بنفس صلاحية سلف الموظفين */
+  const _canViewOrig=window.canView;
+  if(typeof _canViewOrig==="function"){
+    window.canView=function(page){
+      if(page in _HR_ADV_REP_MAP || page==="hrAdvRepEmpStmt") return _canViewOrig("hrAdvances");
+      return _canViewOrig.apply(this,arguments);
     };
   }
 
