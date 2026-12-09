@@ -60335,11 +60335,15 @@ async function hrAdvAutoDisburse(a,opts){
   const o=opts||{}, amt=Math.round((+a.amount||0)*100)/100;
   if(!a||!(amt>0)) return false;
   if(a.source==="custody"){
-    const accId=hrAdvCustodyAccountId(a);
-    if(!accId){ toast("السلفة اتحفظت — العهدة مش مربوطة بحساب، اربطها من «تكويد العهد» واصرفها بعد كده",true); try{ go("hrAdvances"); }catch(_){ } return false; }
+    /* نجيب custody_accounts.id (UUID حقيقي من الـDB) باستخدام sourceCode، مش gl_account_id */
+    const custRow=((typeof custodyCache!=="undefined"&&custodyCache.accounts)||[]).find(x=>x&&String(x.code)===String(a.sourceCode));
+    const custAccId=custRow?String(custRow.id||""):"";
+    const glAccId=hrAdvCustodyAccountId(a); /* ده الـGL account (للـjournal entry) */
+    if(!custAccId){ toast("السلفة اتحفظت — مفيش حساب عهدة مطابق لكود "+String(a.sourceCode||"")+". تأكد من كود العهدة من «تكويد العهد»",true); try{ go("hrAdvances"); }catch(_){ } return false; }
+    if(!glAccId){ toast("السلفة اتحفظت — العهدة مش مربوطة بحساب GL، اربطها من «تكويد العهد» الأول",true); try{ go("hrAdvances"); }catch(_){ } return false; }
     try{
       const desc="سلفة بعهدة — "+((hrAdvNo(a)?hrAdvNo(a)+" ":"")+(hrAdvTypeName(a)||""))+" — "+hrEmpName(a.empId)+(a.note?" — "+a.note:"");
-      const q=await sb.from("custody_entries").insert({account_id:accId,entry_type:"out",entry_date:a.date||today(),amount:amt,description:desc,project:"",
+      const q=await sb.from("custody_entries").insert({account_id:custAccId,entry_type:"out",entry_date:a.date||today(),amount:amt,description:desc,project:"",
         gl_account_id:String(a.accountId||""),gl_account_code:a.accountCode||"",gl_account_name:a.accountName||"",
         created_by:(typeof custodyUserName==="function"?custodyUserName():((curU()||{}).name||""))}).select().single();
       if(q.error) throw q.error;
@@ -60815,14 +60819,14 @@ function hrAdvRequestForm(){
     <label class="fld" style="grid-column:1/-1"><span>البيان / السبب</span><input class="inp" id="hrqNote"></label>
   </div>
   <div style="margin-top:14px;padding:12px;background:#fffbea;border:1.5px solid #e6c36b;border-radius:10px">
-    <div style="font-weight:800;color:#78540a;margin-bottom:8px;font-size:13px">📅 جدولة الأقساط (اختياري)</div>
-    <label class="fld" style="display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-direction:row"><input type="checkbox" id="hrqInstOn" onchange="hrqToggleInst()"><span style="font-weight:700">تقسيم السلفة لأقساط شهرية تُخصم من الراتب</span></label>
-    <div id="hrqInstBox" style="display:none;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px">
-      <label class="fld"><span>عدد الأقساط *</span><input class="inp" id="hrqInstN" type="number" min="1" max="60" step="1" value="3" onchange="hrqSyncInst()"></label>
-      <label class="fld"><span>قيمة القسط</span><input class="inp" id="hrqInstAmt" type="number" min="0" step="0.01" oninput="hrqSyncInst(true)"></label>
-      <label class="fld"><span>بداية الخصم</span><input class="inp" id="hrqInstStart" type="date" value="${hrAdvMonthEnd?hrAdvMonthEnd(today())||today():today()}"></label>
+    <div style="font-weight:800;color:#78540a;margin-bottom:10px;font-size:13px">📅 جدولة الأقساط <span style="font-weight:600;font-size:11px;color:#a67c00">(إلزامي — القسط بيتخصم من الراتب الشهري)</span></div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px">
+      <label class="fld"><span>عدد الأقساط *</span><input class="inp" id="hrqInstN" type="number" min="1" max="60" step="1" value="1" onchange="hrqSyncInst()"></label>
+      <label class="fld"><span>قيمة القسط *</span><input class="inp" id="hrqInstAmt" type="number" min="0" step="0.01" oninput="hrqSyncInst(true)"></label>
+      <label class="fld"><span>بداية الخصم *</span><input class="inp" id="hrqInstStart" type="date" value="${hrAdvMonthEnd?hrAdvMonthEnd(today())||today():today()}" onchange="hrqSyncInst()"></label>
       <label class="fld"><span>تاريخ نهاية السلفة</span><input class="inp" id="hrqInstEnd" disabled></label>
     </div>
+    <div style="font-size:11px;color:#78540a;margin-top:6px">قسط واحد = سداد مرة واحدة الشهر الجاي. ولو عدد كبير، النظام بيحسب القيمة أوتوماتيك.</div>
   </div>
   <div class="chip warn" style="display:block;margin-top:8px">طلب فقط: لا قيد ولا صرف. بعد الاعتماد بيظهر «بانتظار الصرف»، وربطه بشاشة الصرف النقدي مؤجَّل لحد ما نحدده.</div>`,()=>{
     if(!can("hrAdvances","add")){ toast("لا تملك صلاحية الإضافة",true); return false; }
@@ -60835,12 +60839,13 @@ function hrAdvRequestForm(){
     const nm=(hrAdvSourceChoices(src).find(x=>x.code===code)||{}).name||"";
     const _t=(state.hrAdvTypes||[]).find(x=>x.id===document.querySelector("#hrqType").value);
     const rec={id:hrNewId("ha"),status:"requested",empId:document.querySelector("#hrqEmp").value,date:dt,amount:amt,source:src,sourceCode:code,sourceName:code+(nm?" — "+nm:""),sourceAccountId:"",accountId:"",accountName:"",advTypeId:_t?_t.id:"",advTypeNo:_t?_t.no:"",advTypeName:_t?_t.name:"",note:document.querySelector("#hrqNote").value.trim(),requestedBy:(curU()||{}).no||null,requestedByName:((curU()||{}).name)||"",requestedAt:new Date().toISOString(),appr:{status:"pending",level:0,log:[{act:"submit",by:((curU()||{}).no)||null,name:((curU()||{}).name)||"",at:new Date().toISOString()}]}};
-    /* إنشاء جدول الأقساط لو مفعّل في شاشة الطلب */
-    const _instOn=(document.querySelector("#hrqInstOn")||{}).checked;
-    if(_instOn){
+    /* إنشاء جدول الأقساط — إلزامي (الحد الأدنى قسط واحد) */
+    {
       const n=Math.max(1,+(document.querySelector("#hrqInstN")||{}).value||1);
       const per=+(document.querySelector("#hrqInstAmt")||{}).value||Math.round((amt/n)*100)/100;
       const st=(document.querySelector("#hrqInstStart")||{}).value||dt;
+      if(!st){ toast("حدد تاريخ بداية الخصم",true); return false; }
+      if(n<1){ toast("عدد الأقساط يجب أن يكون 1 على الأقل",true); return false; }
       const monthsFor=(start,count)=>{const out=[];let [y,m]=start.split("-").map(x=>+x);for(let i=0;i<count;i++){out.push(y+"-"+String(m).padStart(2,"0"));m++;if(m>12){m=1;y++;}}return out;};
       const months=monthsFor(st.slice(0,7)+"-01",n);
       rec.installments=months.map((mo,i)=>{
@@ -60898,14 +60903,14 @@ async function hrAdvForm(){
     <label class="fld" style="grid-column:1/-1"><span>البيان</span><input class="inp" id="haNote"></label>
   </div>
   <div style="margin-top:14px;padding:12px;background:#fffbea;border:1.5px solid #e6c36b;border-radius:10px">
-    <div style="font-weight:800;color:#78540a;margin-bottom:8px;font-size:13px">📅 جدولة الأقساط</div>
-    <label class="fld" style="display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-direction:row"><input type="checkbox" id="haInstOn" onchange="haToggleInst()"><span style="font-weight:700">تقسيم السلفة لأقساط شهرية تُخصم من الراتب</span></label>
-    <div id="haInstBox" style="display:none;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px">
-      <label class="fld"><span>عدد الأقساط *</span><input class="inp" id="haInstN" type="number" min="1" max="60" step="1" value="3" onchange="haSyncInst()"></label>
-      <label class="fld"><span>قيمة القسط</span><input class="inp" id="haInstAmt" type="number" min="0" step="0.01" oninput="haSyncInst(true)"></label>
-      <label class="fld"><span>تاريخ بداية الخصم</span><input class="inp" id="haInstStart" type="date" value="${(typeof hrAdvMonthEnd==='function'?hrAdvMonthEnd(today())||today():today())}" onchange="haSyncInst()"></label>
+    <div style="font-weight:800;color:#78540a;margin-bottom:10px;font-size:13px">📅 جدولة الأقساط <span style="font-weight:600;font-size:11px;color:#a67c00">(إلزامي — القسط بيتخصم من الراتب الشهري)</span></div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px">
+      <label class="fld"><span>عدد الأقساط *</span><input class="inp" id="haInstN" type="number" min="1" max="60" step="1" value="1" onchange="haSyncInst()"></label>
+      <label class="fld"><span>قيمة القسط *</span><input class="inp" id="haInstAmt" type="number" min="0" step="0.01" oninput="haSyncInst(true)"></label>
+      <label class="fld"><span>تاريخ بداية الخصم *</span><input class="inp" id="haInstStart" type="date" value="${(typeof hrAdvMonthEnd==='function'?hrAdvMonthEnd(today())||today():today())}" onchange="haSyncInst()"></label>
       <label class="fld"><span>تاريخ نهاية السلفة</span><input class="inp" id="haInstEnd" disabled></label>
     </div>
+    <div style="font-size:11px;color:#78540a;margin-top:6px">قسط واحد = سداد مرة واحدة الشهر الجاي. ولو عدد كبير، النظام بيحسب القيمة أوتوماتيك.</div>
   </div>
   <div style="margin-top:10px;padding:10px 12px;background:#f0f6ff;border:1.5px solid #b8d2f0;border-radius:10px">
     <div style="font-weight:800;color:#1e40af;margin-bottom:6px;font-size:13px">👥 الضامن (اختياري)</div>
@@ -60933,12 +60938,13 @@ async function hrAdvForm(){
       guarantor1Id:(document.querySelector("#haGuar1")||{}).value||"",
       guarantor2Id:(document.querySelector("#haGuar2")||{}).value||"",
       note:document.querySelector("#haNote").value.trim()};
-    /* إنشاء جدول الأقساط لو مفعّل */
-    const _instOn=(document.querySelector("#haInstOn")||{}).checked;
-    if(_instOn){
+    /* إنشاء جدول الأقساط — إلزامي (الحد الأدنى قسط واحد) */
+    {
       const n=Math.max(1,+(document.querySelector("#haInstN")||{}).value||1);
       const per=+(document.querySelector("#haInstAmt")||{}).value||Math.round((amt/n)*100)/100;
       const st=(document.querySelector("#haInstStart")||{}).value||dt;
+      if(!st){ toast("حدد تاريخ بداية الخصم",true); return false; }
+      if(n<1){ toast("عدد الأقساط يجب أن يكون 1 على الأقل",true); return false; }
       const monthsFor=(start,count)=>{const out=[];let [y,m]=start.split("-").map(x=>+x);for(let i=0;i<count;i++){out.push(y+"-"+String(m).padStart(2,"0"));m++;if(m>12){m=1;y++;}}return out;};
       const months=monthsFor(st.slice(0,7)+"-01",n);
       _haRec.installments=months.map((mo,i)=>{
@@ -60964,12 +60970,8 @@ async function hrAdvForm(){
 }
 function hrAdvSrcSwap(){ if(window._hrAdvSwap) window._hrAdvSwap(); }
 
-/* مساعدات الأقساط في شاشة السلفة المباشرة */
-window.haToggleInst=function(){
-  const on=(document.querySelector("#haInstOn")||{}).checked;
-  const box=document.querySelector("#haInstBox"); if(box) box.style.display=on?"grid":"none";
-  if(on) haSyncInst();
-};
+/* مساعدات الأقساط في شاشة السلفة المباشرة (إلزامية الآن — بدون toggle) */
+window.haToggleInst=function(){ /* kept for backward-compat */ try{ haSyncInst(); }catch(_){} };
 window.haSyncInst=function(fromAmt){
   const amt=+(document.querySelector("#haAmt")||{}).value||0;
   const nEl=document.querySelector("#haInstN"), aEl=document.querySelector("#haInstAmt"), sEl=document.querySelector("#haInstStart"), eEl=document.querySelector("#haInstEnd");
@@ -60989,12 +60991,8 @@ window.haSyncInst=function(fromAmt){
     eEl.value=y+"-"+String(m).padStart(2,"0")+"-"+String(dd||1).padStart(2,"0");
   }
 };
-/* مساعدات الأقساط في شاشة طلب السلفة */
-window.hrqToggleInst=function(){
-  const on=(document.querySelector("#hrqInstOn")||{}).checked;
-  const box=document.querySelector("#hrqInstBox"); if(box) box.style.display=on?"grid":"none";
-  if(on) hrqSyncInst();
-};
+/* مساعدات الأقساط في شاشة طلب السلفة (إلزامية الآن — بدون toggle) */
+window.hrqToggleInst=function(){ /* kept for backward-compat */ try{ hrqSyncInst(); }catch(_){} };
 window.hrqSyncInst=function(fromAmt){
   const amt=+(document.querySelector("#hrqAmt")||{}).value||0;
   const nEl=document.querySelector("#hrqInstN"), aEl=document.querySelector("#hrqInstAmt"), sEl=document.querySelector("#hrqInstStart"), eEl=document.querySelector("#hrqInstEnd");
