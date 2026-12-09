@@ -59066,6 +59066,32 @@ async function hrPendFlush(){
   }
   return hrPendCount("");
 }
+/* إعادة محاولة تلقائية لرفع السجلات المعلّقة:
+   1) عند تسجيل الدخول/تحميل الصفحة (بعد ثانيتين من استقرار الجلسة)
+   2) كل دقيقتين لو فيه سجلات معلّقة ولسه فيه مستخدم مسجّل
+   3) عند عودة الاتصال بالإنترنت */
+if(!window.__hrAutoFlushInited){
+  window.__hrAutoFlushInited=true;
+  let _hrFlushBusy=false;
+  async function _hrAutoFlush(){
+    if(_hrFlushBusy) return;
+    if(typeof currentUser==='undefined'||!currentUser) return;
+    const n=hrPendCount(""); if(!n) return;
+    if(typeof navigator!=='undefined'&&navigator.onLine===false) return;
+    _hrFlushBusy=true;
+    try{ await hrPendFlush(); }catch(_){ }
+    finally{ _hrFlushBusy=false; }
+  }
+  /* محاولة أولى بعد تحميل الصفحة */
+  setTimeout(_hrAutoFlush,2500);
+  /* كل دقيقتين */
+  setInterval(_hrAutoFlush,120000);
+  /* عند عودة الاتصال */
+  try{ window.addEventListener('online',()=>{ setTimeout(_hrAutoFlush,500); }); }catch(_){}
+  /* عند الرجوع للتبويب بعد ما كان في الخلفية */
+  try{ document.addEventListener('visibilitychange',()=>{ if(!document.hidden) setTimeout(_hrAutoFlush,300); }); }catch(_){}
+  window.hrAutoFlushNow=_hrAutoFlush;
+}
 async function hrPendWipe(){
   const n=hrPendCount("hr"); if(!n) return;
   if(!await askConfirm("مسح "+n+" سجل غير مرفوع من هذا الجهاز نهائيًا؟ لن يمكن استرجاعها ولن تصل للسيرفر أبدًا.",{danger:true,ok:"مسح نهائي"})) return;
@@ -59083,8 +59109,8 @@ function hrPendMerge(){
     Object.keys(o).forEach(k=>{ if(!okKeys.has(k)) return;
       const a=state[k]=state[k]||[];
       Object.keys(o[k]||{}).forEach(id=>{ const rec=o[k][id]; if(!rec||!rec.id) return;
-        /* سجل معلّق لمستخدم تاني على نفس الجهاز: ما يتدمجش ولا يترفع باسم المستخدم الحالي (بيانات حساسة) — بيفضل محفوظ لحد ما صاحبه يدخل أو يتمسح */
-        { const me=hrPendUid(); if(rec._pendBy&&me&&rec._pendBy!==me) return; }
+        /* gz73: سجل معلّق لمستخدم تاني على نفس الجهاز: بيتدمج ويبان معلّم «من مستخدم آخر» بدل ما يختفي، ولكن ما يترفعش باسم المستخدم الحالي */
+        { const me=hrPendUid(); if(rec._pendBy&&me&&rec._pendBy!==me) rec._pendOther=true; else delete rec._pendOther; }
         const i=a.findIndex(x=>x&&x.id===rec.id);
         if(i<0) a.push(rec);
         else if(!(a[i]._dirty||!a[i].serverId)) a[i]=rec; });
@@ -59172,9 +59198,9 @@ async function igSyncRefresh(key,rec){
 function igSyncPushBg(key,rec){
   if(!rec) return;
   rec._dirty=true; hrPendPut(key,rec);   /* نسخة محلية دايمة قبل ما نحاول الرفع */
-  igSyncPush(key,rec).then(()=>saveState()).catch(e=>{
+  igSyncPush(key,rec).then(()=>{ delete rec._syncErr; delete rec._syncErrAt; saveState(); }).catch(e=>{
     if(e&&e.igConflict){ igApplyConflict(key,rec,e.srvRow); saveState(); toast(IG_CONFLICT_MSG,true); try{ go(currentPage); }catch(_){ } return; }
-    rec._dirty=true; hrPendPut(key,rec); saveState();
+    rec._dirty=true; rec._syncErr=String((e&&e.message)||e); rec._syncErrAt=new Date().toISOString(); hrPendPut(key,rec); saveState();
     if(igSyncKindOf(key)==="hr") hrSyncErr=hrSyncErr||IG_SYNC_TABLES[key]; else conSyncErr=conSyncErr||IG_SYNC_TABLES[key];
     toast("تعذّر رفع السجل للسيرفر — محفوظ مؤقتًا على هذا الجهاز وسيُعاد رفعه تلقائيًا عند فتح الشاشة. لا تمسح بيانات المتصفح قبل نجاح المزامنة: "+((e&&e.message)||e),true);
   });
@@ -59196,7 +59222,7 @@ async function igSyncLoad(kind){
       state[key]=mapped; local.forEach(rec=>state[key].push(rec));
       /* كل سجل معلّق بيتحاول لوحده؛ فشل واحد ما يضيّعش الباقي من الذاكرة — وبعدها نبلّغ بالفشل بدل ما نعلّم «تمت المزامنة» */
       let pushErr=null;
-      for(const rec of state[key]){ if(rec._dirty||!rec.serverId){ try{ await igSyncPush(key,rec); }catch(e){
+      for(const rec of state[key]){ if((rec._dirty||!rec.serverId)&&!rec._pendOther){ try{ await igSyncPush(key,rec); }catch(e){
         if(e&&e.igConflict){ igApplyConflict(key,rec,e.srvRow); nConf++; }
         else{ rec._dirty=true; hrPendPut(key,rec); pushErr=pushErr||e; console.warn("push failed",key,e); } } } }
       if(pushErr) throw pushErr;
@@ -59445,10 +59471,20 @@ function hrNatIdCheck(v){
 function hrEmpName(id){ const e=hrEmp(id); return e?e.name:"—"; }
 const HR_LOCAL_NOTE=`<div class="chip warn" style="display:block;margin-bottom:8px">⚠ بيانات محلية على هذا الجهاز — غير متزامنة مع السيرفر حتى تشغيل ملف SQL المرحلي المحتجز في Supabase</div>`;
 function hrLocalNote(){
-  const n=hrPendCount("hr");
+  /* gz73: فصل سجلاتك عن سجلات مستخدم تاني + زر إعادة رفع */
+  let mine=0,other=0;
+  try{ const o=hrPendRead(), me=hrPendUid();
+    Object.keys(o).forEach(k=>{ Object.keys(o[k]||{}).forEach(id=>{ const r=o[k][id]; if(!r) return; if(r._pendBy&&me&&r._pendBy!==me) other++; else mine++; }); });
+  }catch(_){ }
+  const n=mine+other;
   const _wipe=n?` <button type="button" class="btn ghost sm" onclick="hrPendWipe()">مسح المعلّق من هذا الجهاز</button>`:"";
-  if(hrSynced&&!hrSyncErr) return n?`<div class="chip warn" style="display:block;margin-bottom:8px">⚠ ${n} سجل غير مرفوع محفوظ على هذا الجهاز (من جلسة أو مستخدم آخر) وفيه بيانات حساسة${_wipe}</div>`:"";
-  return `<div class="chip warn" style="display:block;margin-bottom:8px">⚠ غير متزامن مع السيرفر${n?" — "+n+" سجل محفوظ مؤقتًا على هذا الجهاز وسيُرفع تلقائيًا عند نجاح الاتصال":" — ما فيش سجلات معلّقة على هذا الجهاز"}. لا تمسح بيانات المتصفح قبل المزامنة، وراجع تثبيت ملف SQL وصلاحيات الجداول في Supabase${_wipe}</div>`;
+  const _retry=mine?` <button type="button" class="btn ghost sm" onclick="igAdvRetryAll()">⬆ إعادة محاولة الرفع</button>`:"";
+  const _bits=[];
+  if(mine) _bits.push(mine+" سجل ليك لسه ما اترفعش للسيرفر — محفوظ على الجهاز وهيتعاد رفعه تلقائيًا");
+  if(other) _bits.push(other+" سجل محفوظ من مستخدم آخر على هذا الجهاز — بيتعرض معلّم وما بيترفعش باسمك");
+  const _txt=_bits.join(" — ");
+  if(hrSynced&&!hrSyncErr) return n?`<div class="chip warn" style="display:block;margin-bottom:8px">⚠ ${_txt}${_retry}${_wipe}</div>`:"";
+  return `<div class="chip warn" style="display:block;margin-bottom:8px">⚠ غير متزامن مع السيرفر${_txt?" — "+_txt:" — ما فيش سجلات معلّقة على هذا الجهاز"}. لا تمسح بيانات المتصفح قبل المزامنة، وراجع تثبيت ملف SQL وصلاحيات الجداول في Supabase${_retry}${_wipe}</div>`;
 }
 function conLocalNote(){ return (conSynced&&!conSyncErr)?"":`<div class="chip warn" style="display:block;margin-bottom:8px">⚠ بيانات محلية على هذا الجهاز — غير متزامنة مع السيرفر ولا تظهر للمستخدمين الآخرين حتى تشغيل ملف SQL المرحلي المحتجز في Supabase</div>`; }
 /* ===== تقارير الموارد البشرية: قراءة فقط من بيانات الموظفين والحركات والكشوف المحفوظة، بلا كتابة وبلا SQL ===== */
@@ -59649,7 +59685,17 @@ function hrEmpForm(id){
     <label class="fld"><span>تاريخ التعيين</span><input class="inp" id="heHire" type="date" value="${e.hireDate||today()}"></label>
     <label class="fld"><span>تاريخ ترك الخدمة (إن وُجد)</span><input class="inp" id="heTerm" type="date" value="${e.termDate||""}"></label>
     <label class="fld"><span>الرقم القومي</span><input class="inp" id="heNat" value="${escapeHtml(e.nationalId||"")}"></label>
-    <label class="fld"><span>فترة العمل</span><select class="inp" id="heWorkPeriod"><option value="">— اختر —</option>${(state.hrPayPeriods||[]).map(p=>`<option value="${escapeAttr(p.id)}" ${e.workPeriodId===p.id?"selected":""}>${escapeHtml(String(p.no||"")+" / "+String(p.year||"")+(p.status==="closed"?" (مقفولة)":""))}</option>`).join("")}</select></label>
+    <label class="fld"><span>فترة العمل</span><select class="inp" id="heWorkPeriod">${(()=>{
+      /* auto-select: لو موظف جديد (مفيش workPeriodId محفوظ)، اختار أحدث فترة مفتوحة تلقائياً */
+      const peri=(state.hrPayPeriods||[]);
+      let defaultId=e.workPeriodId||"";
+      if(!defaultId){
+        const open=peri.filter(p=>p.status!=="closed").slice().sort((a,b)=>((+b.year||0)-(+a.year||0))||((+b.no||0)-(+a.no||0)));
+        if(open.length) defaultId=open[0].id;
+      }
+      const emptyOpt=`<option value="" ${defaultId?"":"selected"}>— اختر —</option>`;
+      return emptyOpt+peri.map(p=>`<option value="${escapeAttr(p.id)}" ${defaultId===p.id?"selected":""}>${escapeHtml(String(p.no||"")+" / "+String(p.year||"")+(p.status==="closed"?" (مقفولة)":""))}</option>`).join("");
+    })()}</select><small style="color:#64748b;font-size:10.5px;display:block;margin-top:3px">يُختار تلقائياً أحدث فترة مفتوحة للموظف الجديد — تقدر تغيّرها لو عايز</small></label>
   </div></div>
   <div id="heTabDocs" style="display:none">
     <div class="toolbar no-print"><button class="btn sm primary" onclick="hrEmpDocAdd()">+ إضافة وثيقة</button></div>
@@ -60180,8 +60226,14 @@ function hrOrgLeaves(){ const o=(typeof faData!=="undefined"&&faData.orgs)||[]; 
 function viewHrAdvances(){
   return `<h2>سلف الموظفين</h2>${hrLocalNote()}${hrAdvDueWarnHtml()}
   <div class="toolbar no-print"><button class="btn primary" onclick="hrAdvRequestForm()" ${state.hrEmployees.length?"":"disabled"}>+ طلب سلفة</button> ${isAdmin()?`<button class="btn ghost" onclick="hrAdvForm()" ${state.hrEmployees.length?"":"disabled"} title="للمدير فقط: تسجيل سلفة مباشرة بالطريقة القديمة (بدون دورة طلب واعتماد)">+ سلفة مباشرة (مدير)</button>`:""}</div>
-  <div class="card hr-adv-card"><table class="hr-adv-tbl"><thead><tr><th>الموظف</th><th>التاريخ</th><th>المبلغ</th><th>المصدر</th><th>رقم السلفة</th><th>حساب السلفة</th><th>البيان</th><th>القيد</th><th></th></tr></thead><tbody>
-  ${(state.hrAdvances||[]).map(a=>`<tr><td class="c-emp" data-l="الموظف">${escapeHtml(hrEmpName(a.empId))}</td><td class="c-date" data-l="التاريخ">${a.date}</td><td class="c-amt" data-l="المبلغ">${fmt(a.amount)}</td><td class="c-src" data-l="المصدر">${escapeHtml(hrAdvSourceShort(a))}</td><td class="c-no" data-l="رقم السلفة"><b style="color:#92400e">${escapeHtml(hrAdvNoFull(a)||"—")}</b>${hrAdvTypeText(a)?`<div style="font-size:10.5px;color:#6b7280;font-weight:700">${escapeHtml(hrAdvTypeText(a))}</div>`:``}</td><td class="c-acc" data-l="حساب السلفة">${escapeHtml(a.accountName||"")}</td><td class="c-note" data-l="البيان">${escapeHtml(a.note||"")}${hrAdvSchedInfo(a)}</td>
+  <div class="card hr-adv-card"><table class="hr-adv-tbl"><thead><tr><th>الموظف</th><th>التاريخ</th><th>المبلغ</th><th>العهدة / الخزنة / البنك</th><th>رقم السلفة</th><th>حساب السلفة</th><th>عدد الأقساط</th><th>قيمة القسط</th><th>بداية الاحتساب</th><th>نهاية السلفة</th><th>البيان</th><th>القيد</th><th></th></tr></thead><tbody>
+  ${(state.hrAdvances||[]).map(a=>{
+    const _inst=(a.installments||[]);
+    const _n=_inst.length||a.instCount||0;
+    const _amt=_inst[0]?.amount||a.instAmount||0;
+    const _st=_inst[0]?.month||a.instStart||"";
+    const _end=(typeof hrAdvEndDate==='function'?hrAdvEndDate(a):"")||(_inst.length?_inst[_inst.length-1].month:"");
+    return `<tr><td class="c-emp" data-l="الموظف">${escapeHtml(hrEmpName(a.empId))}</td><td class="c-date" data-l="التاريخ">${a.date}</td><td class="c-amt" data-l="المبلغ">${fmt(a.amount)}</td><td class="c-src" data-l="المصدر">${escapeHtml(hrAdvSourceShort(a))}</td><td class="c-no" data-l="رقم السلفة"><b style="color:#92400e">${escapeHtml(hrAdvNoFull(a)||"—")}</b>${hrAdvTypeText(a)?`<div style="font-size:10.5px;color:#6b7280;font-weight:700">${escapeHtml(hrAdvTypeText(a))}</div>`:``}</td><td class="c-acc" data-l="حساب السلفة">${escapeHtml(a.accountName||"")}</td><td class="c-inst-n" data-l="عدد الأقساط" style="text-align:center;font-weight:800;color:#78540a">${_n||'—'}</td><td class="c-inst-amt" data-l="قيمة القسط" style="text-align:left;direction:ltr;font-weight:700">${_amt?fmt(_amt):'—'}</td><td class="c-inst-st" data-l="بداية الاحتساب" style="font-size:11.5px">${escapeHtml(_st||"—")}</td><td class="c-inst-end" data-l="نهاية السلفة" style="font-size:11.5px">${escapeHtml(_end||"—")}</td><td class="c-note" data-l="البيان">${escapeHtml(a.note||"")}</td>
   <td class="c-st" data-l="الحالة">${a.status==="requested"?'<span class="chip warn">طلب بانتظار الاعتماد</span>':a.status==="approved"?'<span class="chip ok">معتمدة، بانتظار الصرف</span>':a.status==="rejected"?'<span class="chip" style="background:#fde8e6;color:#c4382b">مرفوضة</span>':a.status==="disbursed"?`<span class="chip ok">${a.source==="custody"?"مصروفة من العهدة":"مصروفة — قيد "+escapeHtml(String(a.postedEntryNo||""))}</span>`:a.postedEntryNo?`<span class="chip ok">قيد ${escapeHtml(String(a.postedEntryNo))}</span>`:'<span class="chip warn">غير مُرحّل</span>'}</td>
   <td class="c-act no-print">${(()=>{
     let btns="";
@@ -60191,17 +60243,9 @@ function viewHrAdvances(){
       /* الترحيل يعمل في النظامين (قيد المحاسبة + حركة العهدة/الخزنة) معًا من زرار واحد */
       btns+=`<button class="btn sm primary" onclick="hrAdvPostBoth('${a.id}')" title="يُنشئ حركة الصرف وقيد المحاسبة معًا">📥 ترحيل في النظامين</button>`;
     }
-    /* زرار تعديل inline لكل السلف غير المرحّلة */
-    if(can("hrAdvances","edit") && !a.postedEntryNo && a.status!=="disbursed"){
-      btns+=` <button class="btn sm ghost" onclick="hrAdvEditInline('${a.id}')" title="تعديل السلفة في نفس الشاشة">✎ تعديل</button>`;
-    }
-    /* زرار إلغاء الترحيل في النظامين (يشيل القيد + حركة العهدة/الخزنة) */
-    if(can("hrAdvances","post") && (a.postedEntryNo||a.custodyEntryId) && !((a.installments||[]).some(i=>i.deductedRun))){
-      btns+=` <button class="btn sm danger" onclick="hrAdvUnpostBoth('${a.id}')" title="يلغي قيد المحاسبة وحركة العهدة/الخزنة معًا">↶ إلغاء الترحيل في النظامين</button>`;
-    }
     btns+=hrAdvSchedBtn(a);
     return btns;
-  })()}</td></tr>`).join("")||'<tr><td colspan="9">لا توجد سلف بعد</td></tr>'}
+  })()}</td></tr>`;}).join("")||'<tr><td colspan="13">لا توجد سلف بعد</td></tr>'}
   </tbody></table></div>`;
 }
 /* دورة السلفة: طلب سلفة ← اعتماد الطلب. مفيش قيد ولا صرف تلقائي؛ الصرف الفعلي من الخزنة/العهدة وربطه بشاشة الصرف النقدي مؤجَّل بقرار المستخدم.
@@ -60323,7 +60367,9 @@ function hrAdvSourceShort(a){
   const code=String(a.sourceCode||"").trim();
   if(code&&nm.indexOf(code)===0) nm=nm.slice(code.length).replace(/^\s*[—–-]\s*/,"").trim();
   nm=nm.replace(new RegExp("^"+kind+"\\s*[—–-]\\s*"),"").trim();
-  return nm?nm:kind;
+  /* نرجّع الاسم الفعلي فقط مع تسمية صريحة لنوع المصدر لتوضيح السياق */
+  if(nm) return kind+": "+nm;
+  return kind;
 }
 /* ===== gz33: الصرف الأوتوماتيك مع الحفظ — عهدة: custody_entries / خزنة-بنك: ig_hr_disburse_advance ===== */
 function hrAdvCustodyEntryId(a){ return (a&&(a.custodyEntryId||(((a.custodyEntryIds||[]).slice(-1))[0])))||""; }
@@ -60339,8 +60385,8 @@ async function hrAdvAutoDisburse(a,opts){
     const custRow=((typeof custodyCache!=="undefined"&&custodyCache.accounts)||[]).find(x=>x&&String(x.code)===String(a.sourceCode));
     const custAccId=custRow?String(custRow.id||""):"";
     const glAccId=hrAdvCustodyAccountId(a); /* ده الـGL account (للـjournal entry) */
-    if(!custAccId){ toast("السلفة اتحفظت — مفيش حساب عهدة مطابق لكود "+String(a.sourceCode||"")+". تأكد من كود العهدة من «تكويد العهد»",true); try{ go("hrAdvances"); }catch(_){ } return false; }
-    if(!glAccId){ toast("السلفة اتحفظت — العهدة مش مربوطة بحساب GL، اربطها من «تكويد العهد» الأول",true); try{ go("hrAdvances"); }catch(_){ } return false; }
+    if(!custAccId){ toast("السلفة اتحفظت على الجهاز وهتترفع للسيرفر تلقائيًا — بس مفيش حساب عهدة مطابق لكود "+String(a.sourceCode||"")+". تأكد من كود العهدة من «تكويد العهد»",true); try{ go("hrAdvances"); }catch(_){ } return false; }
+    if(!glAccId){ toast("السلفة اتحفظت على الجهاز وهتترفع للسيرفر تلقائيًا — بس العهدة مش مربوطة بحساب GL، اربطها من «تكويد العهد» الأول",true); try{ go("hrAdvances"); }catch(_){ } return false; }
     try{
       const desc="سلفة بعهدة — "+((hrAdvNo(a)?hrAdvNo(a)+" ":"")+(hrAdvTypeName(a)||""))+" — "+hrEmpName(a.empId)+(a.note?" — "+a.note:"");
       const q=await sb.from("custody_entries").insert({account_id:custAccId,entry_type:"out",entry_date:a.date||today(),amount:amt,description:desc,project:"",
@@ -60366,8 +60412,9 @@ async function hrAdvAutoDisburse(a,opts){
   }
   /* خزنة / بنك: نفس دالة السيرفر الذرية اللي زر الصرف القديم بيستخدمها (قيد + سجل صرف في معاملة واحدة) */
   try{
-    if(!a.serverId){ try{ const sid=await igSyncPush("hrAdvances",a); if(sid) a.serverId=sid; }catch(_){ } }
-    if(!a.serverId) throw new Error("السلفة محتاجة مزامنة مع السيرفر الأول");
+    let _pe=null;
+    if(!a.serverId){ try{ const sid=await igSyncPush("hrAdvances",a); if(sid) a.serverId=sid; }catch(e){ _pe=e; } }
+    if(!a.serverId) throw new Error("السلفة محتاجة مزامنة مع السيرفر الأول"+(_pe?": "+String((_pe&&_pe.message)||_pe):""));
     const srcAcc=String(a.sourceAccountId||"");
     if(!srcAcc) throw new Error("المصدر مش مربوط بحساب");
     if(!a.accountId) throw new Error("نوع السلفة مش مربوط بحساب");
@@ -60930,6 +60977,8 @@ async function hrAdvForm(){
     if(!_t){ toast("اختر نوع السلفة أولاً",true); return false; }
     if(!_t.accountId){ toast("نوع السلفة «"+(_t.name||_t.no||"")+"» مش مربوط بحساب — اربطه من شاشة «أرقام السلف» الأول",true); return false; }
     const srcSel=document.querySelector("#haSrcName");
+    { const _sk=((document.querySelector("#haSrc")||{}).value||""), _sv=srcSel?String(srcSel.value||"").trim():"";
+      if(!_sv){ toast("اختر "+(_sk==="custody"?"العهدة":_sk==="bank"?"البنك":"الخزنة")+" — المصدر مينفعش يكون فاضي",true); return false; } }
     const srcOpt=srcSel.selectedOptions[0];
     const _haRec={id:hrNewId("ha"),empId:document.querySelector("#haEmp").value,date:dt,amount:amt,
       source:document.querySelector("#haSrc").value,sourceCode:srcSel.value,sourceName:srcOpt?srcOpt.textContent.replace(/\s*\(غير مربوط بحساب\)\s*$/,""):"",sourceAccountId:srcOpt?(srcOpt.dataset.acc||""):"",
@@ -60957,6 +61006,8 @@ async function hrAdvForm(){
     }
     const _post=!!window.__haPost; window.__haPost=false;
     state.hrAdvances.push(_haRec);
+    /* gz73: محاولة الرفع + نسخة معلّقة قبل أي صرف — السجل ما يضيعش لو الصرف انقطع أو الرفع فشل */
+    try{ igSyncPushBg("hrAdvances",_haRec); }catch(_){ }
     saveState(); hrAudit("adv_direct","سلفة مباشرة (مدير) للموظف "+hrEmpName(_haRec.empId)+" بمبلغ "+fmt(_haRec.amount));
     hrAdvAutoDisburse(_haRec,{post:_post});
     return true; });
@@ -81051,6 +81102,17 @@ async function igAutoPoFromSale(so){
     if(!btn){ /* fallback: استدعاء مباشر — افتح كـmodal صغير */ }
     const item=(txt,fn,danger)=>`<button class="hr-adv-di ${danger?'danger':''}" onclick="document.querySelectorAll('.hr-adv-dropdown').forEach(e=>e.remove());setTimeout(function(){${fn}},0)">${txt}</button>`;
     let items="";
+    /* gz73: سلفة لسه ما اترفعتش — زر إعادة الرفع في أول القائمة */
+    if(a._dirty||!a.serverId) items+=`<button class="hr-adv-di" onclick="document.querySelectorAll('.hr-adv-dropdown').forEach(e=>e.remove());setTimeout(function(){igAdvRetryOne('${escapeAttr(a.id)}')},0)">⬆ إعادة الرفع للسيرفر</button>`;
+    /* gz73: الأزرار اللي كانت جوه الخلية اتنقلت هنا */
+    if(typeof can==="function"&&can("hrAdvances","edit")&&!a.postedEntryNo&&a.status!=="disbursed"&&a.status!=="deleted")
+      items+=item("✎ تعديل سريع",`hrAdvEditInline('${escapeAttr(a.id)}')`);
+    if(a.status!=="rejected"&&a.status!=="deleted")
+      items+=item("📅 الأقساط",`hrAdvSchedForm('${escapeAttr(a.id)}')`);
+    if(hrAdvOutstanding(a)>0.005&&(a.status==="disbursed"||a.status==="approved")&&typeof can==="function"&&can("hrAdvances","post"))
+      items+=item("💵 سداد/تسوية",`hrAdvRepayForm('${escapeAttr(a.id)}')`);
+    if(typeof can==="function"&&can("hrAdvances","post")&&(a.postedEntryNo||a.custodyEntryId)&&!((a.installments||[]).some(i=>i.deductedRun)))
+      items+=item("↶ إلغاء الترحيل في النظامين",`hrAdvUnpostBoth('${escapeAttr(a.id)}')`,true);
     if(out>0.005&&(a.status==="disbursed"||a.status==="approved")){
       items+=item("🗓 تأجيل قسط",`hrAdvDeferForm('${escapeAttr(a.id)}')`);
       items+=item("🔁 إعادة جدولة",`hrAdvReschedForm('${escapeAttr(a.id)}')`);
@@ -81062,17 +81124,22 @@ async function igAutoPoFromSale(so){
     items+=item("📎 المرفقات ("+((a.attachments||[]).length)+")",`hrAdvAttachForm('${escapeAttr(a.id)}')`);
     if(paid<=0.005&&a.postedEntryId&&!a.unpostedAt) items+=item("↶ إلغاء الترحيل",`hrAdvUnpost('${escapeAttr(a.id)}')`,true);
     else if(paid<=0.005) items+=item("🗑 حذف السلفة",`hrAdvDelete('${escapeAttr(a.id)}')`,true);
+    items+=`<button class="hr-adv-di ig-dd-close" onclick="document.querySelectorAll('.hr-adv-dropdown').forEach(e=>e.remove())">✕ إغلاق</button>`;
     const dd=document.createElement('div');
     dd.className='hr-adv-dropdown';
-    dd.innerHTML=`<div class="hr-adv-dd-h">السلفة ${escapeHtml(hrAdvNoFull(a)||"")} — ${escapeHtml(hrEmpName(a.empId))}</div><div class="hr-adv-dd-body">${items}</div>`;
+    dd.innerHTML=`<div class="hr-adv-dd-body">${items}</div>`;
     document.body.appendChild(dd);
     if(btn){
-      const r=btn.getBoundingClientRect();
-      dd.style.top=(r.bottom+window.scrollY+4)+'px';
-      dd.style.left=Math.max(10,(r.right-260))+'px';
+      const r=btn.getBoundingClientRect(), w=dd.getBoundingClientRect().width||320, vw=window.innerWidth||1280;
+      let L=Math.round(r.right-w); if(L<8) L=Math.round(r.left); if(L<8) L=8; if(L+w>vw-8) L=Math.max(8,vw-8-w);
+      const hh=dd.getBoundingClientRect().height||280, vh=window.innerHeight||800;
+      let T=r.bottom+6; if(T+hh>vh-8&&r.top-hh-6>8) T=r.top-hh-6;
+      dd.style.top=(T+window.scrollY)+'px';
+      dd.style.left=L+'px';
     } else {
       dd.style.top='40%'; dd.style.left='50%'; dd.style.transform='translate(-50%,-50%)';
     }
+    try{ const _esc=(e)=>{ if(e.key==='Escape'){ dd.remove(); document.removeEventListener('keydown',_esc,true); } }; document.addEventListener('keydown',_esc,true); }catch(_){ }
     /* قفل القائمة لو ضغط برا */
     setTimeout(()=>{
       const h=(e)=>{ if(!dd.contains(e.target)){ dd.remove(); document.removeEventListener('click',h,true); } };
@@ -81082,14 +81149,16 @@ async function igAutoPoFromSale(so){
   /* ستايل الـdropdown موحّد */
   if(!document.getElementById('hr-adv-dd-css')){
     const s=document.createElement('style'); s.id='hr-adv-dd-css';
-    s.textContent=`.hr-adv-dropdown{position:absolute;z-index:9999;width:260px;background:#fff;border:1px solid #d8dfe8;border-radius:10px;box-shadow:0 10px 28px rgba(20,30,50,.18);overflow:hidden;animation:haPop .12s ease-out}
+    s.textContent=`html body .hr-adv-dropdown:not(#_):not(#__){position:absolute;z-index:9999;width:min(360px,calc(100vw - 16px));background:#fff!important;border:1px solid #dbe2ec!important;border-radius:12px!important;box-shadow:0 18px 44px rgba(15,42,82,.20),0 2px 6px rgba(15,42,82,.08)!important;overflow:hidden;animation:haPop .12s ease-out;padding:6px!important}
     @keyframes haPop{from{opacity:0;transform:translateY(-6px) scale(.98)}to{opacity:1;transform:translateY(0) scale(1)}}
-    .hr-adv-dd-h{padding:10px 14px;background:#0f2a52;color:#fff;font-weight:800;font-size:12.5px;border-bottom:2px solid #d4a017}
-    .hr-adv-dd-body{padding:4px;display:flex;flex-direction:column}
-    .hr-adv-di{display:flex;align-items:center;gap:8px;text-align:right;background:transparent;border:0;padding:9px 12px;font:inherit;font-size:13px;color:#334155;cursor:pointer;border-radius:7px;font-weight:600}
-    .hr-adv-di:hover{background:#eef2f8;color:#0f2a52}
-    .hr-adv-di.danger{color:#b91c1c}
-    .hr-adv-di.danger:hover{background:#fef2f2}`;
+    html body .hr-adv-dd-body:not(#_):not(#__){padding:0!important;display:flex!important;flex-direction:column!important;background:transparent!important}
+    html body .hr-adv-di:not(#_):not(#__){display:flex!important;align-items:center!important;gap:10px!important;text-align:right!important;justify-content:flex-start!important;background:transparent!important;background-image:none!important;color:#2a2a2a!important;border:0!important;border-top:1px solid #eef2f8!important;border-radius:0!important;box-shadow:none!important;text-shadow:none!important;padding:11px 14px!important;margin:0!important;min-height:0!important;height:auto!important;width:100%!important;font:inherit!important;font-size:14px!important;font-weight:600!important;line-height:1.35!important;cursor:pointer!important}
+    html body .hr-adv-di:not(#_):not(#__):first-child{border-top:0!important}
+    html body .hr-adv-di:not(#_):not(#__):hover{background:#fdf6e3!important;color:#8a6a12!important}
+    html body .hr-adv-di.danger:not(#_):not(#__){color:#c0392b!important;font-weight:700!important;border-top:1px solid #e6c8c8!important;margin-top:4px!important}
+    html body .hr-adv-di.danger:not(#_):not(#__):hover{background:#fdeeee!important;color:#b3261e!important}
+    html body .hr-adv-di.ig-dd-close:not(#_):not(#__){color:#64748b!important;border-top:1px solid #eef2f8!important}
+    @media screen and (max-width:820px){html body .hr-adv-di:not(#_):not(#__){font-size:13.5px!important;padding:10px 12px!important}}`;
     document.head.appendChild(s);
   }
   window.hrAdvEmpPick=function(){
@@ -81267,20 +81336,20 @@ async function igAutoPoFromSale(so){
     try{
       const a=advById(id), out=hrAdvOutstanding(a);
       if(!(out>0.005)) return;
-      const box=document.querySelector("#modalBackdrop .mbody > div");
+      const box=document.querySelector(".hr-adv-dd-body");
       if(!box) return;
       const btn=document.createElement("button");
-      btn.className="btn primary"; btn.style.cssText="width:100%;margin-bottom:6px;justify-content:flex-start";
+      btn.className="hr-adv-di";
       btn.textContent="💵 قبض سداد (خزنة/بنك/عهدة)";
-      btn.onclick=function(){ closeModal(); setTimeout(()=>hrAdvReceiptForm(id),60); };
+      btn.onclick=function(){ document.querySelectorAll('.hr-adv-dropdown').forEach(e=>e.remove()); setTimeout(()=>hrAdvReceiptForm(id),60); };
       box.insertBefore(btn,box.firstChild);
       (a.repayments||[]).forEach((r,ix)=>{
         if(!r.entryId) return;
         const b2=document.createElement("button");
-        b2.className="btn ghost"; b2.style.cssText="width:100%;margin-bottom:6px;justify-content:flex-start";
+        b2.className="hr-adv-di";
         b2.textContent="↶ إلغاء قبض "+fmt(r.amount)+" ("+(r.entryNo||"")+")";
-        b2.onclick=function(){ closeModal(); setTimeout(()=>hrAdvReceiptUnpost(id,ix),60); };
-        box.appendChild(b2);
+        b2.onclick=function(){ document.querySelectorAll('.hr-adv-dropdown').forEach(e=>e.remove()); setTimeout(()=>hrAdvReceiptUnpost(id,ix),60); };
+        box.insertBefore(b2, box.lastElementChild);
       });
     }catch(_){ }
   };
@@ -82770,4 +82839,80 @@ textarea,textarea.inp{resize:none!important}
   #content:has(.so-grid) .page-head .so-head-acts .btn[onclick="soSaleView()"]{order:1!important}
   #soMoreBox .btn[onclick="soOpenSearch()"]{display:none!important}
 }
+</style>
+
+<script id="gz73-adv-sync">
+/* gz73: السلفة ما تختفيش ولا تترفع في السكوت */
+(function(){
+  function advList(){ try{ return (state.hrAdvances||[]); }catch(_){ return []; } }
+  window.igAdvRetryOne=function(id){
+    const a=advList().find(x=>x&&String(x.id)===String(id)); if(!a) return;
+    try{ toast("جاري رفع السلفة للسيرفر…"); }catch(_){ }
+    try{ igSyncPushBg("hrAdvances",a); }catch(e){ try{ toast("تعذّر الرفع: "+((e&&e.message)||e),true); }catch(_){ } }
+    setTimeout(function(){ try{ go("hrAdvances"); }catch(_){ } },1400);
+  };
+  window.igAdvRetryAll=function(){
+    try{
+      toast("جاري إعادة رفع السجلات المعلّقة…");
+      if(typeof window.hrAutoFlushNow==="function") window.hrAutoFlushNow(); else hrPendFlush();
+    }catch(e){ try{ toast("تعذّر: "+((e&&e.message)||e),true); }catch(_){ } }
+    setTimeout(function(){ try{ go(currentPage); }catch(_){ } },1800);
+  };
+  window.igAdvMarkUnsynced=function(){
+    try{
+      const rows=document.querySelectorAll('#content .hr-adv-tbl tbody tr');
+      const list=advList();
+      if(!rows.length||rows.length!==list.length) return;
+      rows.forEach(function(tr,i){
+        const a=list[i]; if(!a) return;
+        if(!(a._dirty||!a.serverId)) return;
+        const cell=tr.querySelector('td.c-st');
+        if(cell&&!cell.querySelector('.ig-unsynced')){
+          const sp=document.createElement('span');
+          sp.className='chip warn ig-unsynced';
+          sp.style.cssText='display:inline-block;margin-top:3px;font-size:10.5px;background:#fff3cd;color:#8a5b00;border:1px solid #e6c36b';
+          sp.textContent = a._pendOther ? '⚠ من مستخدم آخر' : '⚠ غير مرفوع';
+          sp.style.whiteSpace='nowrap'; sp.title=a._syncErr?String(a._syncErr):'السجل لسه ما اترفعش للسيرفر';
+          if(a._syncErr){ sp.style.cursor='help'; sp.onclick=function(){ try{ toast(String(a._syncErr),true); }catch(_){ } }; }
+          cell.appendChild(sp);
+        }
+      });
+    }catch(_){ }
+  };
+  /* تعليم الصفوف بعد كل رسم لشاشة السلف */
+  try{
+    const _go=window.go;
+    if(typeof _go==="function"&&!_go._gz73){
+      const w=function(p){ const r=_go.apply(this,arguments); try{ if((p||currentPage)==="hrAdvances") setTimeout(window.igAdvMarkUnsynced,40); }catch(_){ } return r; };
+      w._gz73=true; window.go=w;
+    }
+  }catch(_){ }
+  setTimeout(function(){ try{ if(currentPage==="hrAdvances") window.igAdvMarkUnsynced(); }catch(_){ } },1600);
+  /* لو الرفع فشل والمستخدم في شاشة السلف، نعلّم الصف من غير ما يحتاج إعادة تحميل */
+  /* gz73: خلية الإجراءات = «ترحيل» + «المزيد» بس — زر «أقساط» اتنقل للقائمة */
+  try{
+    const _sb=window.hrAdvSchedBtn;
+    if(typeof _sb==="function"&&!_sb._gz73){
+      const w=function(a){ const out=String(_sb.apply(this,arguments)||""); const m=out.match(/<button[^>]*>[^<]*المزيد[^<]*<\/button>/); return m?m[0]:""; };
+      w._gz73=true; window.hrAdvSchedBtn=w;
+    }
+  }catch(_){ }
+  try{ setInterval(function(){ if(currentPage==="hrAdvances") window.igAdvMarkUnsynced(); },4000); }catch(_){ }
+})();
+</script>
+
+<style id="gz73-adv-cols">
+/* gz73: حدود أدنى لأعمدة الحالة/البيان/الموظف عشان النص ما يتكسرش لسطور كتيرة */
+html body .hr-adv-tbl:not(#_):not(#__){font-size:11.5px!important}
+html body .hr-adv-tbl th:not(#_):not(#__),html body .hr-adv-tbl td:not(#_):not(#__){padding:5px 5px!important}
+html body .hr-adv-tbl th:not(#_):not(#__){white-space:normal!important;line-height:1.25!important;font-size:10.5px!important}
+html body .hr-adv-tbl td.c-st:not(#_):not(#__){min-width:120px!important}
+html body .hr-adv-tbl td.c-st .chip:not(#_):not(#__){white-space:nowrap!important;display:inline-block!important}
+html body .hr-adv-tbl td.c-note:not(#_):not(#__){min-width:96px!important}
+html body .hr-adv-tbl td.c-emp:not(#_):not(#__){min-width:90px!important}
+html body .hr-adv-tbl td.c-src:not(#_):not(#__){min-width:74px!important}
+html body .hr-adv-tbl td.c-act:not(#_):not(#__){white-space:nowrap!important}
+html body .hr-adv-tbl td.c-amt:not(#_):not(#__){white-space:nowrap!important;min-width:62px!important}
+html body .hr-adv-tbl td.c-date:not(#_):not(#__){white-space:nowrap!important}
+html body .hr-adv-tbl td.c-inst-amt:not(#_):not(#__){white-space:nowrap!important}
 </style>
