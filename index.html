@@ -60403,9 +60403,11 @@ async function hrAdvAutoDisburse(a,opts){
     /* نجيب custody_accounts.id (UUID حقيقي من الـDB) باستخدام sourceCode، مش gl_account_id */
     const custRow=((typeof custodyCache!=="undefined"&&custodyCache.accounts)||[]).find(x=>x&&String(x.code)===String(a.sourceCode));
     const custAccId=custRow?String(custRow.id||""):"";
-    const glAccId=hrAdvCustodyAccountId(a); /* ده الـGL account (للـjournal entry) */
+    /* glAccId = حساب الـGL المربوط بالعهدة؛ نفضّل قراءته من custodyCache (الأحدث) ثم من state.custodyCodes ثم من بيانات السلفة نفسها */
+    let glAccId=String((custRow&&(custRow.gl_account_id||custRow.gl_account_code))||"");
+    if(!glAccId) glAccId=hrAdvCustodyAccountId(a);
     if(!custAccId){ toast("السلفة اتحفظت على الجهاز وهتترفع للسيرفر تلقائيًا — بس مفيش حساب عهدة مطابق لكود "+String(a.sourceCode||"")+". تأكد من كود العهدة من «تكويد العهد»",true); try{ go("hrAdvances"); }catch(_){ } return false; }
-    if(!glAccId){ toast("السلفة اتحفظت على الجهاز وهتترفع للسيرفر تلقائيًا — بس العهدة مش مربوطة بحساب GL، اربطها من «تكويد العهد» الأول",true); try{ go("hrAdvances"); }catch(_){ } return false; }
+    /* ملاحظة: مش هنحتاج glAccId لإدخال الحركة في custody_entries — بس للقيد (CGL.postOpen) لو المستخدم طلب ترحيل القيد كمان */
     try{
       const desc="سلفة بعهدة — "+((hrAdvNo(a)?hrAdvNo(a)+" ":"")+(hrAdvTypeName(a)||""))+" — "+hrEmpName(a.empId)+(a.note?" — "+a.note:"");
       const q=await sb.from("custody_entries").insert({account_id:custAccId,entry_type:"out",entry_date:a.date||today(),amount:amt,description:desc,project:"",
@@ -60420,8 +60422,11 @@ async function hrAdvAutoDisburse(a,opts){
       saveState(); try{ igSyncPushBg("hrAdvances",a); }catch(_){ }
       try{ if(typeof custodyLoad==="function") custodyLoad(); }catch(_){ }
       try{ hrAudit("adv_auto_custody","صرف أوتوماتيك لسلفة "+hrAdvNo(a)+" من العهدة "+String(a.sourceName||"")+" بمبلغ "+fmt(amt)); }catch(_){ }
-      if(o.post&&ent&&ent.id){ try{ if(typeof CGL!=="undefined"&&CGL.postOpen) await CGL.postOpen(ent.id); }catch(_){ } }
-      toast("✓ اتسحبت السلفة من العهدة ("+String(a.sourceName||"")+")"+(o.post?"":" — القيد من شاشة العهد"));
+      if(o.post&&ent&&ent.id){
+        if(!glAccId){ toast("✓ اتسحبت السلفة من العهدة ("+String(a.sourceName||"")+") — لكن القيد مش هيترحّل: العهدة مش مربوطة بحساب GL. اربطها من «تكويد العهد» وبعدين ارحّل القيد من شاشة العهد",true); }
+        else { try{ if(typeof CGL!=="undefined"&&CGL.postOpen) await CGL.postOpen(ent.id); }catch(_){ } }
+      }
+      toast("✓ اتسحبت السلفة من العهدة ("+String(a.sourceName||"")+")"+(o.post&&glAccId?"":" — القيد من شاشة العهد"));
       if(o.stay){ try{ go(currentPage); }catch(_){ } } else { try{ go("hrAdvances"); }catch(_){ } }
       try{ if(currentPage==="hrAdvances") go("hrAdvances"); }catch(_){ }
       return true;
