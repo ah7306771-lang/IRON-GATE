@@ -3405,7 +3405,8 @@ function cwDocHtml(autoPrint){
   const today=new Date(), p=n=>String(n).padStart(2,"0"), dt=`${today.getFullYear()}-${p(today.getMonth()+1)}-${p(today.getDate())}`;
   return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>${escapeHtml(cwTitle())}</title><style>@page{size:A4 portrait;margin:8mm}*{box-sizing:border-box}body{font-family:Tahoma,Arial,sans-serif;color:#18263b;margin:0;font-size:10.5px;background:#fff}.top{display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #263449;padding-bottom:6px;margin-bottom:6px}.ttl{font-size:16px;font-weight:900}.m{font-size:10px}.sub{font-size:10px;margin:4px 0 6px}${CS_CSS}.cs-tbl{font-size:10px}.cs-tbl th,.cs-tbl td{padding:3px 3px}table{page-break-inside:auto}tr{page-break-inside:avoid}</style></head><body data-pdf-portrait>
   <div class="top"><div class="m">التاريخ: <b>${dt}</b></div><div class="ttl">${escapeHtml(cwTitle())}</div><div class="m">${escapeHtml(state.settings&&state.settings.company||"")}</div></div>
-  <div class="sub">${escapeHtml(cwFilterText())}</div>${cwBodyHtml()}${autoPrint?`<script>window.onload=()=>setTimeout(()=>window.print(),300)<\/script>`:""}</body></html>`;
+  <div class="sub">${escapeHtml(cwFilterText())}</div>${cwBodyHtml()}${autoPrint?`<script>window.onload=()=>setTimeout(()=>window.print(),300)<\/script>`:""}
+</body></html>`;
 }
 function cwPrint(){ if(!cwCan()||!cwReady()) return; if(!cwF.cust) return toast("اختر العميل أولًا","err"); const w=window.open("","_blank"); if(!w){ toast("اسمح بفتح النوافذ المنبثقة للطباعة","err"); return; } w.document.write(cwDocHtml(true)); w.document.close(); }
 function cwView(){ if(!cwCan()||!cwReady()) return; if(!cwF.cust) return toast("اختر العميل أولًا","err"); openReportPreview(cwDocHtml(false),cwTitle(),cwFileBase()); }
@@ -61314,39 +61315,46 @@ function hrHist(rec,action,extra){
   const u=(typeof curU==="function"&&curU())||{};
   rec.history=(rec.history||[]).concat([Object.assign({at:new Date().toISOString(),by:u.no!=null?u.no:null,byName:u.name||"",action},extra||{})]).slice(-60);
 }
-const HR_PAY_STATUS={draft:"مسودة",approved:"معتمد",posted:"مرحّل بقيد",legacy:"قديم (قبل نظام الاعتماد)"};
+const HR_PAY_STATUS={draft:"غير معتمد",approved:"معتمد",posted:"مرحّل بقيد",legacy:"قديم (قبل نظام الاعتماد)"};
 let hrPayBusy=false;
 function viewHrPayroll(){
   const per=hrPaySelPeriod(), closed=per&&per.status==="closed", cfg=hrPayCfg();
   const run=hrPayRunFor(per,hrPayMonth), frozen=run&&(run.status==="approved"||run.status==="posted"||run.status==="legacy");
   const live=hrPayCompute(hrPayMonth,per);
-  const rows=frozen?run.rows:live, tot=hrPayTotals(rows);
+  /* gz76: فلتر حالة الموظف — عرض فقط، والحفظ والاعتماد بيفضلوا على كل الموظفين */
+  const _ef=(window.hrPayEmpFilter||"all");
+  const _empOf=id=>(state.hrEmployees||[]).find(e=>e&&e.id===id)||null;
+  const _baseRows=frozen?run.rows:live;
+  const rows=(_ef==="all")?_baseRows:_baseRows.filter(r=>{ const e=_empOf(r&&r.empId); const term=!!(e&&e.termDate); return _ef==="term"?term:!term; }), tot=hrPayTotals(rows);
   const stale=run&&run.status==="draft"&&run.hash!==hrPayHash(live);
   const nWarn=rows.reduce((t,r)=>t+((r.warns||[]).length?1:0),0), nNeg=rows.filter(r=>(+r.net||0)<0).length;
   const emptyMsg=per?'لا يوجد موظفون معيّنون لهذه الفترة — عيّنهم من ملف الموظف (فترة العمل)':'لا يوجد موظفون — أضفهم من شؤون الموظفين أولًا';
-  const stChip=run?(run.status==="legacy"?'<span class="chip warn">كشف قديم محفوظ قبل نظام الاعتماد (للعرض والطباعة فقط)</span>':run.status==="posted"?`<span class="chip ok">مرحّل — قيد ${escapeHtml(String(run.entryNo||""))}</span>`:run.status==="approved"?`<span class="chip ok">معتمد ومتجمّد — صافي ${fmt(run.totals.net)}</span>`:(stale?'<span class="chip bad">مسودة قديمة — تغيّرت المدخلات، أعد الحفظ</span>':`<span class="chip warn">مسودة محفوظة — صافي ${fmt(run.totals.net)}</span>`)):'<span class="chip warn">لم يُحفظ بعد (معاينة حيّة)</span>';
+  const stChip=run?(run.status==="legacy"?'<span class="chip warn">كشف قديم محفوظ قبل نظام الاعتماد (للعرض والطباعة فقط)</span>':run.status==="posted"?`<span class="chip ok">مرحّل — قيد ${escapeHtml(String(run.entryNo||""))}</span>`:run.status==="approved"?`<span class="chip ok">معتمد ومتجمّد — صافي ${fmt(run.totals.net)}</span>`:'<span class="chip">غير معتمد — الأرقام المعروضة حيّة</span>'):'<span class="chip">معاينة حيّة — لسه ما اتعتمدش</span>';
   const c=(k,r)=>fmt(+r[k]||0);
   return `<h2>تشغيل الرواتب الشهرية</h2>${hrLocalNote()}
-  <div class="toolbar no-print" style="flex-wrap:wrap">
+  <div class="hr-pay-head no-print">
+    <div class="hr-pay-filters">
     <label class="fld" style="min-width:170px"><span>الشهر</span><input class="inp" type="month" value="${hrPayMonth}" onchange="hrPayMonth=this.value;hrPayPeriodSel='';document.getElementById('content').innerHTML=viewHrPayroll()"></label>
     <label class="fld" style="min-width:170px"><span>فترة الرواتب</span><select class="inp" onchange="hrPayPeriodSel=this.value;if(this.value){const p=hrPaySelPeriod();if(p)hrPayMonth=String(p.startDate||'').slice(0,7);}document.getElementById('content').innerHTML=viewHrPayroll()"><option value="">— بدون فترة (كل الموظفين) —</option>${(state.hrPayPeriods||[]).map(p=>`<option value="${escapeAttr(p.id)}" ${per&&per.id===p.id?"selected":""}>${escapeHtml(String(p.no||"")+" / "+String(p.year||"")+(p.status==="closed"?" (مقفولة)":""))}</option>`).join("")}</select></label>
-    <button class="btn ghost" onclick="hrPayInputsOpen()">📝 مدخلات الشهر</button>
-    <button class="btn primary" onclick="hrPaySave()" ${(!frozen&&!closed&&live.length)?"":"disabled"}>حفظ مسودة التشغيل</button>
-    <button class="btn primary" onclick="hrPayApprove()" ${(run&&run.status==="draft"&&!stale&&!nNeg)?"":"disabled"}>✔ اعتماد</button>
-    <button class="btn ghost" onclick="hrPayRevoke()" ${(run&&run.status==="approved")?"":"disabled"}>↩ إلغاء الاعتماد</button>
-    <button class="btn primary" onclick="hrPayPostOpen()" ${(run&&run.status==="approved")?"":"disabled"}>📒 ترحيل قيد</button>
-    <button class="btn ghost" onclick="hrPayPrint()" ${run?"":"disabled"} title="الطباعة من النسخة المحفوظة فقط">🖨 طباعة كشف</button>
-    <button class="btn ghost" onclick="hrPayAuditOpen()">🕘 سجل المراجعة</button>
-    <button class="btn ghost" onclick="hrPayCfgOpen()">⚙ إعدادات الاحتساب</button>
+      <label class="fld" style="min-width:170px"><span>حالة الموظف</span><select class="inp" onchange="window.hrPayEmpFilter=this.value;document.getElementById('content').innerHTML=viewHrPayroll()"><option value="all" ${(window.hrPayEmpFilter||"all")==="all"?"selected":""}>الكل</option><option value="active" ${(window.hrPayEmpFilter||"all")==="active"?"selected":""}>على رأس العمل</option><option value="term" ${(window.hrPayEmpFilter||"all")==="term"?"selected":""}>منتهي الخدمة</option></select></label>
+      <div class="hr-pay-chips">
     ${stChip}
     ${per?`<span class="chip">موظفو الفترة: ${rows.length}</span>`:""}
     ${nWarn?`<span class="chip warn">⚠ ${nWarn} موظف عليهم تنبيهات</span>`:""}
     ${(live.excluded||[]).length&&!frozen?`<span class="chip" title="${escapeAttr(live.excluded.join("، "))}">خارج مدة الخدمة: ${live.excluded.length}</span>`:""}
+      </div>
+    </div>
+    <div class="hr-pay-actions">
+      <div class="hr-pay-grp"><span class="hr-pay-grp-t">التشغيل</span><button class="btn ghost" onclick="hrPayInputsOpen()">📝 مدخلات الشهر</button></div>
+      <div class="hr-pay-grp"><span class="hr-pay-grp-t">الاعتماد</span><button class="btn primary" onclick="hrPayApproveNow()" ${((!run||run.status==="draft")&&!nNeg&&rows.length)?"":"disabled"} title="يحسب الكشف من البيانات الحالية ويعتمده ويجمّده — مفيش حفظ مسودة">✔ اعتماد</button><button class="btn ghost" onclick="hrPayRevoke()" ${(run&&run.status==="approved")?"":"disabled"}>↩ إلغاء الاعتماد</button></div>
+      <div class="hr-pay-grp"><span class="hr-pay-grp-t">الترحيل والطباعة</span><button class="btn primary" onclick="hrPayPostOpen()" ${(run&&run.status==="approved")?"":"disabled"}>📒 ترحيل قيد</button><button class="btn ghost" onclick="hrPayPrint()" ${run?"":"disabled"} title="الطباعة من النسخة المحفوظة فقط">🖨 طباعة كشف</button></div>
+      <div class="hr-pay-grp"><span class="hr-pay-grp-t">ملفات</span><button class="btn ghost" onclick="hrPayAuditOpen()">🕘 سجل المراجعة</button><button class="btn ghost" onclick="hrPayCfgOpen()">⚙ إعدادات الاحتساب</button></div>
+    </div>
   </div>
-  <div class="card" style="overflow:auto"><table><thead><tr><th>الموظف</th><th>أيام</th><th>استحقاق ثابت</th><th>متغيّر</th><th>إضافي</th><th>مكافآت</th><th>إجمالي</th><th>تأمينات</th><th>ضريبة</th><th>أقساط سلف</th><th>غياب</th><th>جزاءات</th><th>استقطاعات أخرى</th><th>إجمالي الاستقطاع</th><th>الصافي</th><th>تنبيهات</th></tr></thead><tbody>
-  ${rows.map(r=>`<tr${(+r.net||0)<0?' style="background:#fde8e6"':""}><td>${escapeHtml(r.name)}</td><td>${r.days!=null?r.days+"/"+r.pdays:"—"}</td><td>${c("fixEarn",r)}</td><td>${c("varEarn",r)}</td><td>${c("ot",r)}</td><td>${c("rewards",r)}</td><td>${c("gross",r)}</td><td>${c("insEmp",r)}</td><td>${c("tax",r)}</td><td>${c("adv",r)}</td><td>${c("absDed",r)}</td><td>${c("pens",r)}</td><td>${fmt(hrR2((+r.fixDed||0)+(+r.varDed||0)))}</td><td>${c("ded",r)}</td><td><strong>${c("net",r)}</strong></td><td style="font-size:11px;min-width:160px">${(r.warns||[]).map(w=>"⚠ "+escapeHtml(w)).join("<br>")}</td></tr>`).join("")||`<tr><td colspan="16">${emptyMsg}</td></tr>`}
+  <div class="card hr-pay-card" style="overflow:auto"><table class="hr-pay-tbl"><thead><tr><th>الموظف</th><th>أيام</th><th>استحقاق ثابت</th><th>متغيّر</th><th>إضافي</th><th>مكافآت</th><th>إجمالي</th><th>تأمينات</th><th>ضريبة</th><th>أقساط سلف</th><th>غياب</th><th>جزاءات</th><th>استقطاعات أخرى</th><th>إجمالي الاستقطاع</th><th>الصافي</th><th>تنبيهات</th></tr></thead><tbody>
+  ${rows.map(r=>`<tr${(+r.net||0)<0?' style="background:#fde8e6"':""}><td>${escapeHtml(r.name)}</td><td>${r.days!=null?r.days+"/"+r.pdays:"—"}</td><td>${c("fixEarn",r)}</td><td>${c("varEarn",r)}</td><td>${c("ot",r)}</td><td>${c("rewards",r)}</td><td>${c("gross",r)}</td><td>${c("insEmp",r)}</td><td>${c("tax",r)}</td><td>${c("adv",r)}</td><td>${c("absDed",r)}</td><td>${c("pens",r)}</td><td>${fmt(hrR2((+r.fixDed||0)+(+r.varDed||0)))}</td><td>${c("ded",r)}</td><td><strong>${c("net",r)}</strong></td><td style="font-size:11px;min-width:88px;max-width:132px;white-space:normal">${(r.warns||[]).map(w=>"⚠ "+escapeHtml(w)).join("<br>")}</td></tr>`).join("")||`<tr><td colspan="16">${emptyMsg}</td></tr>`}
   </tbody>${rows.length?`<tfoot><tr><td><strong>الإجمالي</strong></td><td></td><td>${fmt(tot.fixEarn)}</td><td>${fmt(tot.varEarn)}</td><td>${fmt(tot.ot)}</td><td>${fmt(tot.rewards)}</td><td><strong>${fmt(tot.gross)}</strong></td><td>${fmt(tot.insEmp)}</td><td>${fmt(tot.tax)}</td><td>${fmt(tot.adv)}</td><td>${fmt(tot.absDed)}</td><td>${fmt(tot.pens)}</td><td>${fmt(hrR2(tot.fixDed+tot.varDed))}</td><td><strong>${fmt(tot.ded)}</strong></td><td><strong>${fmt(tot.net)}</strong></td><td>حصة الشركة تأمينات: ${fmt(tot.insCo)}</td></tr></tfoot>`:""}</table></div>
-  <div style="font-size:12px;color:var(--muted);margin-top:6px">الاحتساب: استحقاقات ثابتة (بتناسب أيام الخدمة في شهر التعيين/ترك الخدمة) + مدخلات الشهر + مكافآت − تأمينات (${cfg.insEmpPct}% من أجر التأمينات بين ${cfg.insMin} و${cfg.insMax}) − ضريبة كسب العمل (شرائح سنوية، إعفاء شخصي ${fmt(cfg.taxExempt)}) − أقساط السلف المصروفة − غياب − جزاءات. كل المبالغ مقرّبة لقرشين. الكشف المعتمد متجمّد ولا يتغيّر بتغيّر البيانات بعده، والطباعة من النسخة المحفوظة فقط.</div>`;
+  <div class="hr-pay-note"><b class="hr-pay-note-t">طريقة الاحتساب</b><div class="hr-pay-note-b">الاحتساب: استحقاقات ثابتة (بتناسب أيام الخدمة في شهر التعيين/ترك الخدمة) + مدخلات الشهر + مكافآت − تأمينات (${cfg.insEmpPct}% من أجر التأمينات بين ${cfg.insMin} و${cfg.insMax}) − ضريبة كسب العمل (شرائح سنوية، إعفاء شخصي ${fmt(cfg.taxExempt)}) − أقساط السلف المصروفة − غياب − جزاءات. كل المبالغ مقرّبة لقرشين. الكشف المعتمد متجمّد ولا يتغيّر بتغيّر البيانات بعده، والطباعة من النسخة المحفوظة فقط.</div></div>`;
 }
 function hrPayLockedByDate(date){
   return (state.hrPayrollRuns||[]).some(r=>r&&(r.status==="approved"||r.status==="posted")&&r.rangeStart&&String(date)>=r.rangeStart&&String(date)<=r.rangeEnd);
@@ -61366,7 +61374,7 @@ function hrPaySave(){
   if(!old) state.hrPayrollRuns.push(rec);
   saveState(); igSyncPushBg("hrPayrollRuns",rec);
   try{ audit("hr_payroll_save","حفظ مسودة رواتب "+hrPayMonth+" — صافي "+fmt(totals.net)); }catch(_){ }
-  toast("تم حفظ مسودة تشغيل "+hrPayMonth); go("hrPayroll");
+  toast("تم تجهيز كشف رواتب "+hrPayMonth); go("hrPayroll");
 }
 async function hrPayApprove(){
   if(!can("hrPayroll","post")){ toast("لا تملك صلاحية الاعتماد",true); return; }
@@ -61390,6 +61398,17 @@ async function hrPayApprove(){
     toast("تم اعتماد التشغيل"); go("hrPayroll");
   }finally{ hrPayBusy=false; }
 }
+/* gz76: مفيش مسودة — الاعتماد بيجهّز اللقطة من الحساب الحالي بنفس دالة الحفظ ثم يعتمدها في نفس الخطوة */
+window.hrPayApproveNow=async function(){
+  if(!can("hrPayroll","post")){ toast("لا تملك صلاحية الاعتماد",true); return; }
+  const per=hrPaySelPeriod(), cur=hrPayRunFor(per,hrPayMonth);
+  if(cur&&(cur.status==="approved"||cur.status==="posted")){ toast("الكشف "+HR_PAY_STATUS[cur.status]+" بالفعل",true); return; }
+  if(!can("hrPayroll","add")){ toast("الاعتماد محتاج صلاحية حفظ التشغيل كمان",true); return; }
+  try{ hrPaySave(); }catch(e){ toast("تعذر تجهيز الكشف: "+((e&&e.message)||e),true); return; }
+  const run=hrPayRunFor(per,hrPayMonth);
+  if(!run||run.status!=="draft") return;   /* الحفظ فشل — رسالته ظهرت للمستخدم */
+  return hrPayApprove();
+};
 /* إلغاء الاعتماد (بسبب موثّق): بيرجّع المسودة ويفك علامة الأقساط. ممنوع بعد الترحيل بقيد */
 function hrPayRevokeRun(run,reason){
   (state.hrAdvances||[]).forEach(a=>{ let ch=false; (a.installments||[]).forEach(i=>{ if(Array.isArray(i.parts)&&i.parts.some(x=>x.run===run.id)){ i.parts=i.parts.filter(x=>x.run!==run.id); ch=true; if(hrAdvPaid(i)<hrR2(i.amount)-0.005){ delete i.deductedRun; delete i.deductedAt; } } else if(i.deductedRun===run.id){ delete i.deductedRun; delete i.deductedAt; ch=true; } }); if(ch) igSyncPushBg("hrAdvances",a); });
@@ -83226,5 +83245,95 @@ html body .hr-adv-tbl td.c-inst-amt:not(#_):not(#__){white-space:nowrap!importan
       g._gz75link=true; window.go=g;
     }
   }catch(_){ }
+})();
+</script>
+
+<style id="gz76-pay-css">
+/* gz76: تنسيق شاشة الرواتب — صفوف أطول وهيدر ثابت وأزرار مجمّعة وبلوك ملاحظات. مفيش أي لمس للحسابات. */
+html body .hr-pay-head:not(#_):not(#__){display:flex;flex-direction:column;gap:10px;margin-bottom:12px}
+html body .hr-pay-filters:not(#_):not(#__){display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px;padding:10px 12px;background:#f7f9fc;border:1px solid #dfe6ef;border-radius:10px}
+html body .hr-pay-filters .fld:not(#_):not(#__){margin:0!important}
+html body .hr-pay-filters .fld>span:not(#_):not(#__){font-size:11.5px;color:#0f2a52;font-weight:800}
+html body .hr-pay-chips:not(#_):not(#__){display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-inline-start:auto}
+html body .hr-pay-actions:not(#_):not(#__){display:flex;flex-wrap:wrap;gap:10px}
+html body .hr-pay-grp:not(#_):not(#__){display:flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e3e9f2;border-radius:10px;background:#fff}
+html body .hr-pay-grp-t:not(#_):not(#__){font-size:11px;font-weight:800;color:#0f2a52;opacity:.75;margin-inline-end:2px;white-space:nowrap}
+html body .hr-pay-tbl:not(#_):not(#__){width:100%;border-collapse:separate;border-spacing:0;font-size:12.5px}
+html body .hr-pay-tbl thead th:not(#_):not(#__){position:sticky;top:0;z-index:3;background:#0f2a52!important;color:#f5c453!important;font-size:11.5px;font-weight:800;padding:10px 7px;white-space:nowrap;border-bottom:2px solid #d4a017}
+html body .hr-pay-tbl tbody td:not(#_):not(#__){height:38px;padding:7px;vertical-align:middle;white-space:nowrap;border-bottom:1px solid #eef2f7;text-align:center!important}
+html body .hr-pay-tbl thead th:not(#_):not(#__),html body .hr-pay-tbl tfoot td:not(#_):not(#__){text-align:center!important}
+html body .hr-pay-tbl tbody tr:nth-child(even) td:not(#_):not(#__){background:#fafcff}
+html body .hr-pay-tbl tbody tr:hover td:not(#_):not(#__){background:#fff8e6}
+html body .hr-pay-tbl tfoot td:not(#_):not(#__){position:sticky;bottom:0;background:#fff8e6!important;color:#0f2a52;font-weight:800;padding:10px 7px;border-top:2px solid #d4a017;z-index:2}
+html body .hr-pay-note:not(#_):not(#__){margin-top:10px;padding:10px 14px;background:#f7f9fc;border:1px solid #e3e9f2;border-inline-start:4px solid #d4a017;border-radius:8px;font-size:12px;line-height:1.95;color:#31465f;max-width:1150px}
+html body .hr-pay-note-t:not(#_):not(#__){display:block;margin-bottom:4px;color:#0f2a52;font-size:12.5px}
+</style>
+
+<style id="gz76-nodraft">
+/* gz76: مجموعات الأزرار تلتف جوه نفسها بدل ما تخرج عن حدود الشاشة */
+html body .hr-pay-actions:not(#_):not(#__){align-items:flex-start!important}
+html body .hr-pay-grp:not(#_):not(#__){flex-wrap:wrap!important;max-width:100%!important;min-width:0!important}
+html body .hr-pay-grp .btn:not(#_):not(#__){flex:0 0 auto}
+</style>
+
+<style id="gz76-fit">
+/* gz76: صفوف مريحة 36px وخط 12.5px، والجدول بيسحب أفقي جوه بوكسه، والتذييل سطر واحد */
+html body #content .hr-pay-tbl:not(#_):not(#__){border-collapse:separate;border-spacing:0;font-size:12.5px}
+html body #content .hr-pay-tbl thead th:not(#_):not(#__){padding:9px 8px!important;font-size:11.5px!important;white-space:nowrap!important;max-width:none!important;position:sticky;top:0;z-index:3}
+html body #content .hr-pay-tbl tbody td:not(#_):not(#__){height:36px;min-height:36px;padding:6px 8px!important;font-size:12.5px!important;line-height:1.45!important;white-space:nowrap;vertical-align:middle!important}
+html body #content .hr-pay-tbl tbody td:first-child:not(#_):not(#__){max-width:200px;overflow:hidden;text-overflow:ellipsis}
+html body #content .hr-pay-tbl tfoot td:not(#_):not(#__){position:sticky!important;bottom:0;z-index:2;white-space:nowrap!important;padding:9px 8px!important;font-size:12.5px!important;background:#fff8e6!important;border-top:2px solid #d4a017!important}
+html body #content .hr-pay-card:not(#_):not(#__){overflow:auto!important;max-height:calc(100vh - 430px)!important;padding-bottom:2px!important}
+@media (max-width:640px){html body #content .hr-pay-card:not(#_):not(#__){max-height:none!important}html body #content .hr-pay-tbl thead th:not(#_):not(#__){white-space:nowrap!important;max-width:none!important}}
+</style>
+<style id="gz76-pin">
+@media screen{html body #content .hr-pay-tbl tfoot:not(#_):not(#__){display:none!important}}
+html body #content .hr-pay-pin:not(#_):not(#__){position:sticky!important;bottom:0;z-index:6;display:grid;align-items:center;background:#fff8e6!important;border-top:2px solid #d4a017;border-bottom:1px solid #e3d3a6;font-size:12.5px;font-weight:800;color:#0f2a52;direction:rtl}
+html body #content .hr-pay-pin:not(#_):not(#__)>div{padding:9px 8px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-inline-start:1px solid #f0e2bb}
+html body #content .hr-pay-pin:not(#_):not(#__)>div:first-child{border-inline-start:0;text-align:start}
+html body #content .hr-pay-card:not(#_):not(#__){scrollbar-width:thin;scrollbar-color:#c9a24a #eef2f7}
+html body #content .hr-pay-card:not(#_):not(#__)::-webkit-scrollbar{height:12px;width:12px}
+html body #content .hr-pay-card:not(#_):not(#__)::-webkit-scrollbar-track{background:#eef2f7;border-radius:6px}
+html body #content .hr-pay-card:not(#_):not(#__)::-webkit-scrollbar-thumb{background:#c9a24a;border-radius:6px;border:2px solid #eef2f7}
+html body #content .hr-pay-card:not(#_):not(#__)::-webkit-scrollbar-thumb:hover{background:#a8842f}
+@media print{html body #content .hr-pay-pin:not(#_):not(#__){display:none!important}html body #content .hr-pay-tbl tfoot:not(#_):not(#__){display:table-footer-group!important}}
+</style>
+
+<script id="gz76-pin-js">
+(function(){
+  function buildPin(){
+    var card=document.querySelector('#content .hr-pay-card'); if(!card) return;
+    var tbl=card.querySelector('.hr-pay-tbl'); if(!tbl) return;
+    var tf=tbl.querySelector('tfoot tr'); if(!tf) return;
+    var head=tbl.querySelector('thead tr'); if(!head) return;
+    var pin=card.querySelector('.hr-pay-pin');
+    if(!pin){ pin=document.createElement('div'); pin.className='hr-pay-pin'; card.appendChild(pin); }
+    var hc=head.children, fc=tf.children, cols=[], html='';
+    for(var i=0;i<fc.length;i++){
+      var w=hc[i]?Math.round(hc[i].getBoundingClientRect().width):Math.round(fc[i].getBoundingClientRect().width);
+      cols.push('minmax('+w+'px,max-content)');
+      var txt=(fc[i].innerText||fc[i].textContent||'').trim();
+      html+='<div>'+txt.replace(/&/g,'&amp;').replace(/</g,'&lt;')+'</div>';
+    }
+    pin.style.gridTemplateColumns=cols.join(' ');
+    pin.style.width='max-content';pin.style.minWidth=Math.round(tbl.getBoundingClientRect().width)+'px';
+    if(pin.innerHTML!==html) pin.innerHTML=html;
+    pin.style.display=(fc.length?'grid':'none');
+  }
+  function arm(){
+    var card=document.querySelector('#content .hr-pay-card'); if(!card) return;
+    buildPin();
+    if(card.__gz76mo) card.__gz76mo.disconnect();
+    var mo=new MutationObserver(function(){ buildPin(); });
+    mo.observe(card,{childList:true,subtree:true,characterData:true});
+    card.__gz76mo=mo;
+    window.addEventListener('resize',function(){buildPin();});
+    card.addEventListener('scroll',function(){},{passive:true});
+  }
+  var _go=window.go;
+  if(typeof _go==='function'){ window.go=function(){ var r=_go.apply(this,arguments); setTimeout(arm,120); setTimeout(buildPin,400); return r; }; }
+  var tries=0;
+  var iv=setInterval(function(){ tries++; var c=document.querySelector('#content .hr-pay-card'); if(c){ arm(); } if(tries>200) clearInterval(iv); },400);
+  if(document.readyState!=='loading') setTimeout(arm,300); else document.addEventListener('DOMContentLoaded',function(){setTimeout(arm,300);});
 })();
 </script>
