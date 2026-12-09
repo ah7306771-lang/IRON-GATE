@@ -60408,10 +60408,14 @@ async function hrAdvAutoDisburse(a,opts){
     if(!glAccId) glAccId=hrAdvCustodyAccountId(a);
     if(!custAccId){ toast("السلفة اتحفظت على الجهاز وهتترفع للسيرفر تلقائيًا — بس مفيش حساب عهدة مطابق لكود "+String(a.sourceCode||"")+". تأكد من كود العهدة من «تكويد العهد»",true); try{ go("hrAdvances"); }catch(_){ } return false; }
     /* ملاحظة: مش هنحتاج glAccId لإدخال الحركة في custody_entries — بس للقيد (CGL.postOpen) لو المستخدم طلب ترحيل القيد كمان */
+    /* حساب السلفة (المصروف): ناخده من السلفة لو مربوط، لو لأ نرجع لنوع السلفة live من الكتالوج (للسجلات القديمة اللي اتعملت قبل الفيكس) */
+    let advAccId=String(a.accountId||""), advAccCode=String(a.accountCode||""), advAccName=String(a.accountName||"");
+    if(!advAccId){ const _tLive=(state.hrAdvTypes||[]).find(x=>String(x.id)===String(a.advTypeId)); if(_tLive&&_tLive.accountId){ advAccId=String(_tLive.accountId); advAccCode=String(_tLive.accountCode||""); advAccName=String(_tLive.accountName||""); /* نحدّث السلفة عشان الدفعات الجاية */ a.accountId=advAccId; a.accountCode=advAccCode; a.accountName=advAccName; } }
+    if(!advAccId){ toast("نوع السلفة ("+String(hrAdvTypeName(a)||a.advTypeNo||"—")+") مش مربوط بحساب — اربطه من «أرقام السلف» الأول علشان القيد يتكوّن بحساب المصروف صح",true); try{ go("hrAdvances"); }catch(_){ } return false; }
     try{
       const desc="سلفة بعهدة — "+((hrAdvNo(a)?hrAdvNo(a)+" ":"")+(hrAdvTypeName(a)||""))+" — "+hrEmpName(a.empId)+(a.note?" — "+a.note:"");
       const q=await sb.from("custody_entries").insert({account_id:custAccId,entry_type:"out",entry_date:a.date||today(),amount:amt,description:desc,project:"",
-        gl_account_id:String(a.accountId||""),gl_account_code:a.accountCode||"",gl_account_name:a.accountName||"",
+        gl_account_id:advAccId,gl_account_code:advAccCode,gl_account_name:advAccName,
         created_by:(typeof custodyUserName==="function"?custodyUserName():((curU()||{}).name||""))}).select().single();
       if(q.error) throw q.error;
       const ent=q.data||{};
@@ -60910,7 +60914,7 @@ function hrAdvRequestForm(){
     { const _lm=hrAdvLimitCheck(document.querySelector("#hrqEmp").value,amt); if(_lm){ toast(_lm,true); return false; } }
     const nm=(hrAdvSourceChoices(src).find(x=>x.code===code)||{}).name||"";
     const _t=(state.hrAdvTypes||[]).find(x=>x.id===document.querySelector("#hrqType").value);
-    const rec={id:hrNewId("ha"),status:"requested",empId:document.querySelector("#hrqEmp").value,date:dt,amount:amt,source:src,sourceCode:code,sourceName:code+(nm?" — "+nm:""),sourceAccountId:"",accountId:"",accountName:"",advTypeId:_t?_t.id:"",advTypeNo:_t?_t.no:"",advTypeName:_t?_t.name:"",note:document.querySelector("#hrqNote").value.trim(),requestedBy:(curU()||{}).no||null,requestedByName:((curU()||{}).name)||"",requestedAt:new Date().toISOString(),appr:{status:"pending",level:0,log:[{act:"submit",by:((curU()||{}).no)||null,name:((curU()||{}).name)||"",at:new Date().toISOString()}]}};
+    const rec={id:hrNewId("ha"),status:"requested",empId:document.querySelector("#hrqEmp").value,date:dt,amount:amt,source:src,sourceCode:code,sourceName:code+(nm?" — "+nm:""),sourceAccountId:"",accountId:(_t&&_t.accountId)||"",accountCode:(_t&&_t.accountCode)||"",accountName:(_t&&_t.accountName)||"",advTypeId:_t?_t.id:"",advTypeNo:_t?_t.no:"",advTypeName:_t?_t.name:"",note:document.querySelector("#hrqNote").value.trim(),requestedBy:(curU()||{}).no||null,requestedByName:((curU()||{}).name)||"",requestedAt:new Date().toISOString(),appr:{status:"pending",level:0,log:[{act:"submit",by:((curU()||{}).no)||null,name:((curU()||{}).name)||"",at:new Date().toISOString()}]}};
     /* إنشاء جدول الأقساط — إلزامي (الحد الأدنى قسط واحد) */
     {
       const n=Math.max(1,+(document.querySelector("#hrqInstN")||{}).value||1);
@@ -84026,7 +84030,7 @@ html body #content .tx-page .tx-bar:not(#_):not(#__){min-height:44px}
 })();
 </script>
 <script id="gz76u-advform-js">
-/* gz76u: نموذج السلفة الرسمي (ADVANCE APPLICATION FORM) — طباعة A4 أبيض/أسود، صفحة لكل سلفة،
+/* gz76u: نموذج السلفة الرسمي (ADVANCE APPLICATION FORM) — طباعة A4 بلوجو الشركة وألوان البرنامج (كحلي/ذهبي)، صفحة لكل سلفة،
    هيدر وفوتر متكرر، بلوك توقيعات (المستلم / مدير الحسابات) في آخر الصفحة عند الفوتر. */
 (function(){
   function esc(s){ return String(s==null?"":s).replace(/[&<>"']/g,function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
@@ -84041,35 +84045,75 @@ html body #content .tx-page .tx-bar:not(#_):not(#__){min-height:44px}
     return {date:date,time:t}; }
 
   var CSS = [
-    "@page{size:A4 portrait;margin:11mm 10mm 9mm}",
+    "@page{size:A4 portrait;margin:0}",
     "*{box-sizing:border-box}",
-    "html,body{margin:0;padding:0;background:#fff;color:#000}",
+    ":root{--navy:#0f2a52;--navy2:#1f3864;--gold:#c99724;--gold2:#9a7118;--soft:#f4f6fa;--line:#d5dce8;--ink:#14213d;--mut:#5b6b86}",
+    "html,body{margin:0;padding:0;background:#fff;color:var(--ink)}",
     "body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;font-size:10.5pt;-webkit-print-color-adjust:exact;print-color-adjust:exact}",
-    ".pg{display:flex;flex-direction:column;min-height:276mm;break-after:page;page-break-after:always}",
+    ".pg{position:relative;width:210mm;height:297mm;padding:0 0 12mm;display:flex;flex-direction:column;break-after:page;page-break-after:always;overflow:hidden}",
     ".pg:last-child{break-after:auto;page-break-after:auto}",
-    ".hd{display:flex;justify-content:space-between;align-items:flex-start;gap:8mm;border-bottom:1.1pt solid #000;padding-bottom:2mm;margin-bottom:3.4mm}",
-    ".hd .co{font-size:12.5pt;font-weight:800;line-height:1.3}",
-    ".hd .frm{font-size:10pt;font-weight:800;margin-top:1mm}",
-    ".hd .en{font-size:11.5pt;font-weight:800;letter-spacing:.35pt;direction:ltr;text-align:left}",
-    ".hd .mt{font-size:8pt;margin-top:1.4mm;text-align:left;direction:rtl;white-space:nowrap}",
-    "table.fm{width:100%;border-collapse:collapse}",
-    "table.fm td{border:.9pt solid #000;padding:1.9mm 2.2mm;height:9.4mm;vertical-align:middle;font-size:10pt}",
-    "table.fm td.lb{font-weight:800;white-space:nowrap;background:#fff;padding-inline-end:3mm}",
-    "table.fm td.v{text-align:center;font-weight:700;font-variant-numeric:tabular-nums;min-width:26mm}",
-    "table.fm td.num{direction:ltr}",
-    ".ds{display:flex;flex-direction:column;flex:0 0 auto;border:.9pt solid #000;border-top:0}",
-    ".ds .dl{border-bottom:.9pt solid #000;padding:1.7mm 2.2mm;font-weight:800;font-size:10pt}",
-    ".ds .dv{padding:2.6mm 3mm;font-size:10.5pt;line-height:1.75;white-space:pre-wrap;min-height:32mm}",
-    ".sg{display:flex;justify-content:space-between;gap:26mm;padding:9mm 6mm 0;margin-top:auto}",
-    ".sg .s{width:62mm;text-align:center}",
-    ".sg .ln{display:block;border-top:1pt dotted #000;height:0;margin-bottom:1.8mm}",
-    ".sg .lbl{font-size:9.5pt;font-weight:800}",
-    ".ft{display:flex;justify-content:space-between;align-items:center;border-top:.9pt solid #000;margin-top:5mm;padding-top:1.5mm;font-size:7.5pt}",
-    ".ft .pgno{direction:rtl;font-weight:700}",
-    "table.fm td.enl{direction:ltr;text-align:right}"
+    /* الهيدر */
+    ".hd{background:var(--navy);color:#fff;padding:9mm 12mm 7mm;display:flex;align-items:center;gap:6mm;border-bottom:2.2mm solid var(--gold)}",
+    ".hd .lg{width:26mm;height:26mm;flex:0 0 26mm;background:#fff;border-radius:3mm;display:flex;align-items:center;justify-content:center;padding:1.8mm}",
+    ".hd .lg img{max-width:100%;max-height:100%;object-fit:contain}",
+    ".hd .lg.ph{font-size:20pt;font-weight:800;color:var(--navy)}",
+    ".hd .ci{flex:1;min-width:0}",
+    ".hd .co{font-size:17pt;font-weight:800;line-height:1.3}",
+    ".hd .cs{font-size:8.5pt;opacity:.85;margin-top:1.2mm;line-height:1.6}",
+    ".hd .ti{text-align:left;direction:ltr;flex:0 0 auto}",
+    ".hd .ti .ar{font-size:16pt;font-weight:800;color:var(--gold);direction:rtl;text-align:left}",
+    ".hd .ti .en{font-size:8.5pt;letter-spacing:.9pt;font-weight:700;opacity:.9;margin-top:1mm}",
+    /* شريط الرقم والتاريخ */
+    ".mb{display:flex;justify-content:space-between;align-items:center;gap:6mm;margin:6mm 12mm 0;padding:3mm 5mm;background:var(--soft);border:.5pt solid var(--line);border-right:1.6mm solid var(--gold);border-radius:1.5mm}",
+    ".mb .n{font-size:11pt;font-weight:800;color:var(--navy)}",
+    ".mb .n b{color:var(--gold2);font-size:13pt;direction:ltr;unicode-bidi:embed}",
+    ".mb .m{font-size:8pt;color:var(--mut)}",
+    /* الأقسام */
+    ".sec{margin:5mm 12mm 0}",
+    ".sec .st{display:flex;align-items:center;gap:2.5mm;font-size:10pt;font-weight:800;color:var(--navy);margin-bottom:2mm}",
+    ".sec .st:before{content:'';width:1.6mm;height:4.6mm;background:var(--gold);border-radius:.8mm}",
+    ".sec .st:after{content:'';flex:1;height:.4pt;background:var(--line)}",
+    "table.fm{width:100%;border-collapse:separate;border-spacing:0;border:.6pt solid var(--line);border-radius:1.5mm;overflow:hidden}",
+    "table.fm td{padding:2.2mm 3mm;height:10mm;vertical-align:middle;font-size:10pt;border-bottom:.5pt solid var(--line)}",
+    "table.fm tr:last-child td{border-bottom:0}",
+    "table.fm td.lb{width:21%;background:var(--soft);font-weight:700;color:var(--navy2);white-space:nowrap;font-size:9.2pt;border-left:.5pt solid var(--line)}",
+    "table.fm td.v{width:29%;font-weight:700;color:var(--ink)}",
+    "table.fm td.v+td.lb{border-right:.5pt solid var(--line)}",
+    "table.fm td.num{font-variant-numeric:tabular-nums}",
+    "table.fm td.num bdi{direction:ltr;unicode-bidi:isolate}",
+    /* بوكس القيمة */
+    ".am{display:flex;gap:4mm;margin:5mm 12mm 0}",
+    ".am .bx{flex:1;border-radius:2mm;padding:3.2mm 4.5mm;background:var(--soft);border:.6pt solid var(--line)}",
+    ".am .bx.main{flex:1.6;background:var(--navy);border-color:var(--navy);color:#fff}",
+    ".am .bx .k{font-size:8.5pt;font-weight:700;opacity:.8}",
+    ".am .bx .a{font-size:17pt;font-weight:800;margin-top:.8mm;direction:ltr;text-align:right;font-variant-numeric:tabular-nums}",
+    ".am .bx.main .a{color:var(--gold)}",
+    ".am .bx .a small{font-size:9pt;font-weight:700;margin-inline-start:1.5mm}",
+    ".am .bx .w{font-size:8.5pt;margin-top:1mm;line-height:1.6;opacity:.92}",
+    /* البيان */
+    ".ds{margin:5mm 12mm 0;border:.6pt solid var(--line);border-radius:1.5mm;overflow:hidden}",
+    ".ds .dl{background:var(--soft);padding:2mm 3mm;font-weight:800;font-size:9.5pt;color:var(--navy2);border-bottom:.5pt solid var(--line)}",
+    ".ds .dv{padding:3mm 4mm;font-size:10.5pt;line-height:1.9;white-space:pre-wrap;min-height:20mm}",
+    /* جدول الأقساط */
+    "table.is{width:100%;border-collapse:collapse;font-size:9pt}",
+    "table.is th{background:var(--navy);color:#fff;padding:1.7mm 2mm;font-weight:700;text-align:center}",
+    "table.is td{padding:1.4mm 2mm;text-align:center;border-bottom:.5pt solid var(--line);font-variant-numeric:tabular-nums}",
+    "table.is tr:nth-child(even) td{background:var(--soft)}",
+    "table.is td.n{direction:ltr}",
+    "table.is tr.tt td{background:#fbf2d9;font-weight:800;border-top:1pt solid var(--gold);color:var(--navy)}",
+    /* التوقيعات */
+    ".sg{display:flex;justify-content:space-between;gap:10mm;padding:0 20mm;margin-top:auto}",
+    ".sg .s{flex:1;text-align:center;position:relative;min-height:30mm}",
+    ".sg .s .t{font-size:9.5pt;font-weight:800;color:var(--navy);background:var(--soft);border-radius:1mm;padding:1.4mm 0}",
+    ".sg .s .ln{display:block;border-top:.8pt solid var(--navy2);margin-top:20mm}",
+    ".sg .s .nm{font-size:8pt;color:var(--mut);margin-top:1.2mm}",
+    ".sg .s img.stp{position:absolute;left:50%;top:9mm;transform:translateX(-50%);max-width:30mm;max-height:22mm;opacity:.9}",
+    /* الفوتر */
+    ".ft{margin:6mm 12mm 0;border-top:1.2pt solid var(--gold);padding-top:2mm;display:flex;justify-content:space-between;align-items:center;font-size:7.8pt;color:var(--mut)}",
+    ".ft .pgno{font-weight:700;color:var(--navy)}"
   ].join("");
 
-  function row(lb,val,cls){ return '<tr><td class="lb">'+esc(lb)+'</td><td class="v '+(cls||"")+'">'+esc(val||"—")+'</td>'; }
+  function fm2(v){ return (typeof fmt==="function")?fmt(v||0):String(v||0); }
 
   window.hrAdvFormPageHtml=function(a,ix,total,m){
     var e=(typeof hrEmp==="function"?hrEmp(a&&a.empId):null)||{};
@@ -84083,48 +84127,51 @@ html body #content .tx-page .tx-bar:not(#_):not(#__){min-height:44px}
     var src=(typeof hrAdvSourceShort==="function"?hrAdvSourceShort(a):"")||"—";
     var note=String((a&&a.note)||"").trim();
     if(!note&&start) note="تُخصم من راتب "+monthAr(start);
-    var amtTxt=(typeof fmt==="function")?fmt((a&&a.amount)||0):String((a&&a.amount)||0);
-    var instTxt=(typeof fmt==="function")?fmt(instAmt||0):String(instAmt||0);
+    var amt=+((a&&a.amount)||0);
     var dept=String(e.orgName||e.deptName||e.org||"")||"—";
     var empNo=String(e.code||"")||"—";
     var empName=String(e.name||"")||((typeof hrEmpName==="function")?hrEmpName(a&&a.empId):"")||"—";
+    var logo="",stamp="",addr="",tel="",words="";
+    try{ logo=(typeof window.coLogoCur==="function"&&window.coLogoCur())||""; }catch(_){}
+    try{ stamp=(typeof window.coStampCur==="function"&&window.coStampCur())||""; }catch(_){}
+    try{ addr=(typeof coCompanyField==="function"&&coCompanyField("address"))||""; tel=(typeof coCompanyField==="function"&&coCompanyField("phone"))||""; }catch(_){}
+    try{ if(typeof invArabicWords==="function"&&amt>0) words=String(invArabicWords(amt)||""); }catch(_){}
+    var cs=[]; if(addr) cs.push(esc(addr)); if(tel) cs.push('Tel: <bdi dir="ltr">'+esc(tel)+'</bdi>');
+    var initial=esc(String(co()).trim().charAt(0)||"ش");
+    function td(lb,val,num,cols){ return '<td class="lb">'+esc(lb)+'</td><td class="v'+(num?' num':'')+'"'+(cols?' colspan="'+cols+'"':'')+'>'+(num?'<bdi>'+esc(val)+'</bdi>':esc(val))+'</td>'; }
+    var instHtml="";
+    if(inst.length && inst.length<=6){
+      var tot=0;
+      instHtml='<div class="sec"><div class="st">جدول الأقساط</div><table class="is"><thead><tr><th style="width:12%">#</th><th>شهر الخصم</th><th>قيمة القسط</th></tr></thead><tbody>'
+        +inst.map(function(q,i){ tot+=(+q.amount||0); return '<tr><td>'+(i+1)+'</td><td>'+esc(monthAr(q.month)||dmy(q.month)||"—")+'</td><td class="n">'+esc(fm2(q.amount))+'</td></tr>'; }).join("")
+        +'<tr class="tt"><td colspan="2">الإجمالي</td><td class="n">'+esc(fm2(tot))+'</td></tr></tbody></table></div>';
+    }
     var body=''
       +'<div class="hd">'
-      +  '<div><div class="co">'+esc(co())+'</div><div class="frm">ملف السلف — رقم '+esc(no)+'</div></div>'
-      +  '<div><div class="en">ADVANCE APPLICATION FORM</div><div class="mt">تاريخ الطبع : <bdi dir="ltr">'+esc(m.date)+'</bdi> &nbsp;·&nbsp; التوقيت : <bdi dir="ltr">'+esc(m.time)+'</bdi> &nbsp;·&nbsp; الصفحة : <bdi dir="ltr">'+(ix+1)+' / '+total+'</bdi></div></div>'
+      +  '<div class="lg'+(logo?'':' ph')+'">'+(logo?'<img src="'+esc(logo)+'" alt="">':initial)+'</div>'
+      +  '<div class="ci"><div class="co">'+esc(co())+'</div>'+(cs.length?'<div class="cs">'+cs.join(' &nbsp;·&nbsp; ')+'</div>':'')+'</div>'
+      +  '<div class="ti"><div class="ar">نموذج سلفة</div><div class="en">ADVANCE APPLICATION FORM</div></div>'
       +'</div>'
-      +'<table class="fm"><tbody>'
-      + '<tr>'
-      +   '<td class="lb">تاريخ السلفة :</td><td class="v num">'+esc(dmy(a&&a.date)||"—")+'</td>'
-      +   '<td class="lb enl">Date :</td><td class="v num">'+esc(dmy(a&&a.date)||"—")+'</td>'
-      + '</tr>'
-      + '<tr>'
-      +   '<td class="lb">القسم الإداري :</td><td class="v" colspan="3">'+esc(dept)+'</td>'
-      + '</tr>'
-      + '<tr>'
-      +   '<td class="lb">رقم الموظف :</td><td class="v num">'+esc(empNo)+'</td>'
-      +   '<td class="lb">اسم الموظف :</td><td class="v">'+esc(empName)+'</td>'
-      + '</tr>'
-      + '<tr>'
-      +   '<td class="lb">نوع السلفة :</td><td class="v">'+esc(type||"—")+'</td>'
-      +   '<td class="lb">تاريخ بداية الخصم :</td><td class="v num">'+esc(dmy(start)||"—")+'</td>'
-      + '</tr>'
-      + '<tr>'
-      +   '<td class="lb">قيمة السلفة :</td><td class="v num">'+esc(amtTxt)+'</td>'
-      +   '<td class="lb">عدد الأقساط :</td><td class="v num">'+esc(n?String(n):"—")+'</td>'
-      + '</tr>'
-      + '<tr>'
-      +   '<td class="lb">قيمة القسط الشهري :</td><td class="v num">'+esc(instTxt)+'</td>'
-      +   '<td class="lb">رقم الحساب :</td><td class="v num">'+esc(acc)+'</td>'
-      + '</tr>'
-      + '<tr>'
-      +   '<td class="lb">العهدة / المصدر :</td><td class="v" colspan="3">'+esc(src)+'</td>'
-      + '</tr>'
-      +'</tbody></table>'
-      +'<div class="ds"><div class="dl">البيان :</div><div class="dv">'+esc(note)+'</div></div>'
+      +'<div class="mb"><div class="n">رقم السلفة : <b>'+esc(no)+'</b></div><div class="m">تاريخ الطبع : <bdi dir="ltr">'+esc(m.date)+'</bdi> &nbsp;·&nbsp; التوقيت : <bdi dir="ltr">'+esc(m.time)+'</bdi></div></div>'
+      +'<div class="sec"><div class="st">بيانات الموظف</div><table class="fm"><tbody>'
+      +  '<tr>'+td("اسم الموظف",empName)+td("رقم الموظف",empNo,true)+'</tr>'
+      +  '<tr>'+td("القسم الإداري",dept)+td("تاريخ السلفة",dmy(a&&a.date)||"—",true)+'</tr>'
+      +'</tbody></table></div>'
+      +'<div class="sec"><div class="st">تفاصيل السلفة</div><table class="fm"><tbody>'
+      +  '<tr>'+td("نوع السلفة",type||"—")+td("تاريخ بداية الخصم",dmy(start)||"—",true)+'</tr>'
+      +  '<tr>'+td("عدد الأقساط",n?String(n):"—",true)+td("رقم الحساب",acc,true)+'</tr>'
+      +  '<tr>'+td("العهدة / المصدر",src,false,3)+'</tr>'
+      +(inst.length>6?'<tr>'+td("فترة الخصم",(monthAr(inst[0].month)||"—")+"  ←  "+(monthAr(inst[inst.length-1].month)||"—")+"  ("+inst.length+" قسط × "+fm2(instAmt)+")",false,3)+'</tr>':'')
+      +'</tbody></table></div>'
+      +'<div class="am">'
+      +  '<div class="bx main"><div class="k">قيمة السلفة</div><div class="a">'+esc(fm2(amt))+'</div>'+(words?'<div class="w">'+esc(words)+'</div>':'')+'</div>'
+      +  '<div class="bx"><div class="k">القسط الشهري</div><div class="a" style="color:#0f2a52">'+esc(fm2(instAmt))+'</div></div>'
+      +'</div>'
+      +instHtml
+      +'<div class="ds"><div class="dl">البيان</div><div class="dv">'+esc(note)+'</div></div>'
       +'<div class="sg">'
-      +  '<div class="s"><span class="ln"></span><span class="lbl">المستلم</span></div>'
-      +  '<div class="s"><span class="ln"></span><span class="lbl">مدير الحسابات</span></div>'
+      +  '<div class="s"><div class="t">المستلم</div><span class="ln"></span><div class="nm">الاسم / التوقيع</div></div>'
+      +  '<div class="s"><div class="t">مدير الحسابات</div>'+(stamp?'<img class="stp" src="'+esc(stamp)+'" alt="">':'')+'<span class="ln"></span><div class="nm">الاسم / التوقيع / الختم</div></div>'
       +'</div>'
       +'<div class="ft"><span>'+esc(co())+' — نموذج سلفة / ADVANCE APPLICATION FORM</span><span class="pgno">صفحة '+(ix+1)+' من '+total+'</span></div>';
     return '<div class="pg">'+body+'</div>';
@@ -84134,8 +84181,8 @@ html body #content .tx-page .tx-bar:not(#_):not(#__){min-height:44px}
     var arr=Array.isArray(list)?list:[];
     var m=meta(), total=arr.length||1;
     var pages=arr.map(function(a,i){ return window.hrAdvFormPageHtml(a,i,total,m); }).join("");
-    if(!pages) pages='<div class="pg"><div class="hd"><div><div class="co">'+esc(co())+'</div></div><div><div class="en">ADVANCE APPLICATION FORM</div></div></div><table class="fm"><tbody><tr><td class="v">مفيش سلف للطباعة</td></tr></tbody></table><div class="ds"><div class="dl">البيان :</div><div class="dv"></div></div><div class="ft"><span></span></div></div>';
-    var T='<'+'script>window.onload=function(){setTimeout(function(){try{window.print();}catch(e){}},350);};'+'<'+'/script>';
+    if(!pages) pages='<div class="pg"><div class="hd"><div class="ci"><div class="co">'+esc(co())+'</div></div><div class="ti"><div class="ar">نموذج سلفة</div></div></div><div class="ds"><div class="dv">مفيش سلف للطباعة</div></div></div>';
+    var T='<'+'script>window.onload=function(){setTimeout(function(){try{window.print();}catch(e){}},500);};'+'<'+'/script>';
     return '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>نموذج سلفة</title><style>'+CSS+'</style></head><body>'+pages+T+'</body></html>';
   };
 
