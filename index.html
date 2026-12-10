@@ -4866,6 +4866,16 @@ function txStable(v){
   return JSON.stringify(v===undefined?null:v);
 }
 function txHash(e){ const s=txStable(e); let h=5381; for(let i=0;i<s.length;i++) h=((h<<5)+h+s.charCodeAt(i))|0; return (h>>>0)+":"+s.length; }
+// تطبيع صف الخزينة (نفس قواعد التحميل): allocations افتراضي + ترحيل method/status القديم. بيتحسب عليه hash السيرفر عشان المقارنة تبقى متماثلة.
+function txNormRow(e){
+  if(!e||typeof e!=="object") return e;
+  if(!Array.isArray(e.allocations)) e.allocations=[];
+  if(e.chqImpact==="endorseOut"){ e.method="bank"; e.status="endorsed_out"; }
+  else if(e.method==="cash") e.status="cash";
+  else if(e.method==="transfer") e.status="transfer";
+  return e;
+}
+function txSrvHash(raw){ try{ return txHash(txNormRow(JSON.parse(JSON.stringify(raw)))); }catch(_e){ return txHash(raw); } }
 function txLoadSyncMap(){ try{ return new Map(Object.entries(JSON.parse(localStorage.getItem(TX_SYNC_KEY)||"{}"))); }catch(e){ return new Map(); } }
 function txSaveSyncMap(){ try{ localStorage.setItem(TX_SYNC_KEY, JSON.stringify(Object.fromEntries(txSnap))); }catch(e){} }
 async function txLoadTreasuryFromDb(){
@@ -4873,7 +4883,7 @@ async function txLoadTreasuryFromDb(){
   try{
     const rows=await fetchAllRows("treasury_entries",["id"]);
     const local=[...(Array.isArray(state.treasuryEntries)?state.treasuryEntries:[]),...(Array.isArray(state.treasuryTransfers)?state.treasuryTransfers:[])], lastSync=txLoadSyncMap();
-    const db=new Map(); rows.forEach(r=>{ if(r&&r.deleted_at) return; const d=r&&r.data; if(d&&d.id){ if(!Array.isArray(d.allocations)) d.allocations=[]; db.set(d.id,d); } });
+    const db=new Map(); rows.forEach(r=>{ if(r&&r.deleted_at) return; const d=r&&r.data; if(d&&d.id){ txNormRow(d); db.set(d.id,d); } });
     const out=[], seen=new Set();
     local.forEach(e=>{
       if(!e||!e.id) return;
@@ -4928,15 +4938,25 @@ async function syncTreasury(){
       if(!ids.length) continue;
       const cr=await sb.from("treasury_entries").select("id,data,deleted_at").in("id",ids);
       if(cr.error) throw cr.error;
-      (cr.data||[]).forEach(x=>{ if(!x.deleted_at && x.data && txHash(x.data)!==txSnap.get(x.id)) conflicts.push(x.data); });
+      (cr.data||[]).forEach(x=>{ if(!x.deleted_at && x.data && txSrvHash(x.data)!==txSnap.get(x.id)) conflicts.push(x.data); });
     }
     if(conflicts.length){
       const cid=new Set(conflicts.map(c=>c.id));
+      // حماية من فقد التعديل: نحتفظ بنسخة تعديلك المحلي (قبل الاستبدال) على الجهاز عشان تقدر ترجعله
+      try{
+        const bk=JSON.parse(localStorage.getItem("irongate_tx_conflict_backup"+CO_SFX)||"[]");
+        d.up.filter(e=>cid.has(e.id)).forEach(e=>bk.push({at:new Date().toISOString(),id:e.id,local:e}));
+        localStorage.setItem("irongate_tx_conflict_backup"+CO_SFX,JSON.stringify(bk.slice(-30)));
+      }catch(_e){}
       const swap=arr=>(arr||[]).map(e=>{ const c=conflicts.find(z=>e&&z.id===e.id); return c?c:e; });
       state.treasuryEntries=swap(state.treasuryEntries); state.treasuryTransfers=swap(state.treasuryTransfers);
-      conflicts.forEach(c=>{ if(!Array.isArray(c.allocations)) c.allocations=[]; txSnap.set(c.id,txHash(c)); });
+      conflicts.forEach(c=>{ txNormRow(c); txSnap.set(c.id,txHash(c)); });
       txSaveSyncMap();
-      try{ toast("⚠ "+conflicts.length+" سند اتغيّر على السيرفر من مصدر تاني — اتحمّلت نسخة السيرفر ولم يُكتب فوقها","err"); }catch(_e){}
+      try{
+        window.__txWarned=window.__txWarned||new Set();
+        const fresh=conflicts.filter(c=>{ const k=c.id+"|"+txHash(c); if(window.__txWarned.has(k)) return false; window.__txWarned.add(k); return true; });
+        if(fresh.length) toast("⚠ "+fresh.length+" سند اتغيّر على السيرفر من مصدر تاني — اتحمّلت نسخة السيرفر ولم يُكتب فوقها. تعديلك المحلي محفوظ كنسخة احتياطية على الجهاز، راجع السند وأعد التعديل","err");
+      }catch(_e){}
       d.up=d.up.filter(e=>!cid.has(e.id));
       if(!d.up.length && !d.del.length) return;
     }
@@ -82782,7 +82802,8 @@ html body #content .head .so-ocr-btn:not(#_):not(#__):not(#___){width:34px!impor
       S.rows=items.map(function(x){
         var sg=suggest(x.name+" "+(x.spec||"")), best=sg[0]||{n:"",s:0};
         var cur=best.n, unitWarn="";
-        var mp=(x.pick&&names().indexOf(x.pick)>=0)?x.pick:""; var ro={read:x,sg:sg,pick:mp||(best.s>=0.35?cur:""),qty:x.qty,spec:x.spec||"",on:false,warn:""};
+        var gid=""; try{ var gn=norm(x.group||""); if(gn){ (state.itemGroups||[]).forEach(function(g){ if(!gid&&gn){ var gnn=norm(g.name||""); if(gnn&&(gnn===gn||gnn.indexOf(gn)>=0||gn.indexOf(gnn)>=0)) gid=g.id; } }); } }catch(_e){}
+        var mp=(x.pick&&names().indexOf(x.pick)>=0)?x.pick:""; var ro={read:x,sg:sg,pick:mp||(best.s>=0.35?cur:""),qty:x.qty,spec:(x.spec&&String(x.spec).trim())?x.spec:"B500DWR",grp:gid,on:false,warn:""};
         if(ro.pick){ try{ var tmp={}; uomApplyDefault(tmp,ro.pick,true); var dn=uomLineName(ro.pick,tmp); var u=norm(x.unit); if(u&&dn&&norm(dn)!==u&&u.indexOf(norm(dn))<0&&norm(dn).indexOf(u)<0) ro.warn="الوحدة المقروءة ("+x.unit+") غير وحدة الصنف ("+dn+"): راجع الكمية"; }catch(e){} }
         ro.on=!!ro.pick&&(mp?true:best.s>=0.6)&&(x.confidence==null||x.confidence>=0.5)&&!ro.warn&&ro.qty>0;
         return ro;
@@ -82798,7 +82819,7 @@ html body #content .head .so-ocr-btn:not(#_):not(#__):not(#___){width:34px!impor
       var sel='<option value="">— اختر الصنف —</option>';
       var seen={}; ro.sg.forEach(function(s){ if(!seen[s.n]){seen[s.n]=1; sel+='<option value="'+esc(s.n)+'"'+(ro.pick===s.n?" selected":"")+'>★ '+esc(s.n)+'</option>';} });
       opts.forEach(function(n){ if(!seen[n]) sel+='<option value="'+esc(n)+'"'+(ro.pick===n?" selected":"")+'>'+esc(n)+'</option>'; });
-      h+='<div class="so-ocr-row'+(low?' low':'')+'"><div class="rd"><label><input type="checkbox" '+(ro.on?'checked ':'')+'onchange="soOcrSet('+i+',\'on\',this.checked)"> </label><span>مقروء: <b>'+esc(x.name)+'</b>'+(x.spec?' · '+esc(x.spec):'')+' · '+esc(x.qty)+' '+esc(x.unit||'')+(x.price!=null?' · سعر '+esc(x.price):'')+'</span></div>'
+      h+='<div class="so-ocr-row'+(low?' low':'')+'"><div class="rd"><label><input type="checkbox" '+(ro.on?'checked ':'')+'onchange="soOcrSet('+i+',\'on\',this.checked)"> </label><span>مقروء: <b>'+esc(x.name)+'</b>'+(x.spec?' · '+esc(x.spec):'')+' · '+esc(x.qty)+' '+esc(x.unit||'')+(x.price!=null?' · سعر '+esc(x.price):'')+(ro.grp?' · تصنيف: '+esc((function(){try{return qtGroupName(ro.grp)||''}catch(e){return ''}})()):'')+'</span></div>'
         +'<div class="gr"><select class="inp" onchange="soOcrSet('+i+',\'pick\',this.value)">'+sel+'</select>'
         +'<input class="inp num" type="number" min="0" step="0.001" value="'+esc(ro.qty)+'" onchange="soOcrSet('+i+',\'qty\',this.value)" aria-label="الكمية">'
         +'<input class="inp" value="'+esc(ro.spec)+'" onchange="soOcrSet('+i+',\'spec\',this.value)" aria-label="المواصفة"></div>'
@@ -82825,7 +82846,7 @@ html body #content .head .so-ocr-btn:not(#_):not(#__):not(#___){width:34px!impor
       var last=items[items.length-1];
       if(last&&!last.diameter&&!(parseFloat(last.qty)>0)) it=last;
       if(!it){ it={ id:"it-"+Math.random().toString(36).slice(2,8), group:"", diameter:"", qty:"", unitPrice:"", spec:"B500DWR", type:"", notes:"" }; items.push(it); }
-      it.diameter=r.pick; it.group=""; if(r.spec) it.spec=r.spec;
+      it.diameter=r.pick; it.group=r.grp||""; if(r.spec) it.spec=r.spec;
       uomApplyDefault(it,r.pick); uomSetQty(it,r.pick,r.qty);
     });
     var n=sel.length;
@@ -82836,6 +82857,18 @@ html body #content .head .so-ocr-btn:not(#_):not(#__):not(#___){width:34px!impor
   window.__soOcrTest={norm:norm,score:score,suggest:suggest};
 })();
 </script>
+<style id="gz96-dash-attn-mobile">
+@media screen and (max-width:640px){
+  /* داشبورد الموبايل «محتاج انتباهك»: النص يلف جوه الكارت من غير قص أو تداخل */
+  html body #content .dxa .dxa-g:not(#_):not(#__):not(#___){align-items:start!important}
+  html body #content .dxa .dxa-c:not(#_):not(#__):not(#___){min-width:0!important;height:auto!important;min-height:0!important;overflow:visible!important;align-items:flex-start!important}
+  html body #content .dxa .dxa-b:not(#_):not(#__):not(#___){display:flex!important;flex-direction:row!important;flex-wrap:wrap!important;align-items:baseline!important;gap:1px 6px!important;min-width:0!important;flex:1 1 0!important}
+  html body #content .dxa .dxa-n:not(#_):not(#__):not(#___){flex:none!important}
+  html body #content .dxa .dxa-t:not(#_):not(#__):not(#___){flex:1 1 0!important;min-width:0!important;white-space:normal!important;overflow-wrap:anywhere!important;line-height:1.3!important}
+  html body.page-dashboard #content:not(#_):not(#__):not(#___){padding-bottom:max(24px,calc(64px + env(safe-area-inset-bottom)))!important}
+  html body #content .dxa .dxa-s:not(#_):not(#__):not(#___){flex:1 1 100%!important;min-width:0!important;white-space:normal!important;overflow:visible!important;text-overflow:clip!important;overflow-wrap:anywhere!important;line-height:1.4!important}
+}
+</style>
 <style id="gz63-adv-rep-mobile">
 /* gz63: شريط تقارير السلف يفضل مخفي من فوق على الموبايل (زي gz62) — الديسكتوب زي ما هو */
 @media(max-width:820px){
