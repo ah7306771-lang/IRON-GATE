@@ -36841,18 +36841,17 @@ function salesInstallmentBaseRows(){
 }
 // حالة القسط (متأخر/قادم) تتحسب على تاريخ «إلى» لو المستخدم غيّره عن الافتراضي (آخر السنة)، وإلا على النهارده — فمتأخر الشيت حتى تاريخ = تقرير إجمالي المتأخرات حتى نفس التاريخ
 function salesInstallmentAsOfRows(f){
+  /* gz83: حالة القسط (متأخر / مستحق اليوم / قادم / مسدد) وعدد أيام التأخير بتتحسب على تاريخ
+     النهاردة دايمًا. قبل كده كانت بتتحسب على «إلى تاريخ» بتاع الفلتر لو المستخدم غيّره،
+     فكل الأقساط المستقبلية كانت تطلع «متأخر» بعدد أيام محسوب من نهاية الفترة بدل من النهاردة.
+     فلتر «من/إلى» بيفلتر تواريخ الاستحقاق بس، ومش بيغيّر حالة القسط. */
   const base=salesInstallmentBaseRows();
-  const to=String((f&&f.to)||"").slice(0,10);
-  if(!/^\d{4}-\d{2}-\d{2}$/.test(to)) return base;
-  let def=""; try{ def=String(igYearEnd()).slice(0,10); }catch(e){}
-  if(to===def) return base;
-  const t=new Date(to+"T00:00:00"); if(Number.isNaN(t.getTime())) return base;
+  const today=new Date(); today.setHours(0,0,0,0);
   return base.map(r=>{
     if(!r.due||!(r.remaining>0.004)) return r;
     const dd=new Date(r.due+"T00:00:00"); if(Number.isNaN(dd.getTime())) return r;
-    const days=Math.floor((t-dd)/86400000);
-    const late=days>=0;
-    return Object.assign({},r,{status:late?"متأخر":"قادم",lateRemaining:late?r.remaining:0,days:late?days:0,near:days<0&&days>=-7});
+    const days=Math.floor((today-dd)/86400000);
+    return Object.assign({},r,{near:days<0&&days>=-7});
   });
 }
 function salesInstallmentFilteredRows(){
@@ -36865,7 +36864,7 @@ function salesInstallmentFilteredRows(){
     if(f.to&&(!r.due||r.due>f.to))return false;
     if(!igMsMatch(f.customer, r.customer))return false;
     if(orderKeys.length && !orderKeys.includes(txOrderKey(r.orderNo)))return false;
-    if(!igMsMatch(f.status, r.status))return false;
+    if(!siStatusMatch(f.status, r))return false;
     if(q&&![r.orderNo,r.customer,r.label,r.status,r.due].some(v=>String(v||"").toLowerCase().includes(q)))return false;
     return true;
   }).sort((a,b)=>{
@@ -36925,20 +36924,45 @@ function siCell(r,c){
       // استخدم فاصلة بدل الأقواس — الأقواس بتتعكس في الـ RTL أثناء الطباعة
       return days>0?("مستحق"+pctS+" — بعد "+days+" يوم"):("مستحق"+pctS+" — آجل");
     } case "amount": return m(r.amount); case "paid": return dash(r.paid);
-    case "remaining": return dash(r.remaining); case "days": return r.days?r.days+" يوم":(r.status==="متأخر"?"1 يوم":"-"); case "lateRemaining": return dash(r.lateRemaining);
-    case "status": {
-      if(r.status==="قادم" && r.due){
-        const t=new Date(); t.setHours(0,0,0,0);
-        const dd=new Date(r.due+"T00:00:00");
-        const left=Math.round((dd-t)/86400000);
-        if(left===1) return "مستحق غداً";
-        if(left===2) return "باقي يومان";
-      }
-      return r.status;
-    }
+    case "remaining": return dash(r.remaining); case "days": return (r.status==="متأخر"||r.status==="مستحق اليوم")&&r.days>0?r.days+" يوم":(r.status==="متأخر"?"1 يوم":"-"); case "lateRemaining": return dash(r.lateRemaining);
+    case "status": return siStatusInfo(r).text;
     case "diff": { const d=r.paid-r.amount; return Math.abs(d)<0.005?"0":(d<0?"("+m(-d)+")":m(d)); }
     default: { const v=(r.pays||[])[c.pay]; return v?m(v):""; }
   }
+}
+/* gz83: مسمّيات عمود الحالة في «تفاصيل الأقساط» — كلها محسوبة من تاريخ النهاردة:
+   مستحق (فات) / مستحق اليوم / متبقي N أيام (خلال 7 أيام) / قريب (8–10 أيام) / جاري / مسدد. */
+function siStatusInfo(r){
+  const st=String((r&&r.status)||"");
+  const dtxt=n=>n===1?"يوم":n===2?"يومان":(n>=3&&n<=10?n+" أيام":n+" يوم");
+  if(st==="مسدد") return {kind:"paid",text:"مسدد"};
+  if(st==="بدون تاريخ") return {kind:"none",text:"بدون تاريخ"};
+  if(st==="متأخر") return {kind:"late",text:"مستحق"};
+  if(st==="مستحق اليوم") return {kind:"today",text:"مستحق اليوم"};
+  if(st==="قادم"&&r.due){
+    const t=new Date(); t.setHours(0,0,0,0);
+    const dd=new Date(r.due+"T00:00:00");
+    if(!Number.isNaN(dd.getTime())){
+      const left=Math.round((dd-t)/86400000);
+      if(left>=1&&left<=7) return {kind:"soon",text:"متبقي "+dtxt(left)};
+      if(left>=8&&left<=10) return {kind:"near",text:"قريب"};
+      if(left>10) return {kind:"future",text:"جاري"};
+    }
+  }
+  return {kind:"future",text:st};
+}
+/* gz84: فلتر «حالة القسط» بيستخدم نفس دالة الحالة بالظبط — مفيش شرط تاني منفصل.
+   وبيقبل القيم القديمة المحفوظة (متأخر/قادم/مسدد/بدون تاريخ) عشان الفلاتر المحفوظة متبوظش. */
+function siStatusMatch(sel, r){
+  const arr=(Array.isArray(sel)?sel:(sel?[sel]:[])).map(v=>String(v).trim()).filter(Boolean);
+  if(!arr.length) return true;
+  const k=siStatusInfo(r).kind;
+  const legacy={"مسدد":"paid","متأخر":"late","مستحق":"late","مستحق اليوم":"today","قادم":"__later","غير مستحق":"__later","بدون تاريخ":"none","قريب":"near","جاري":"future","متبقي":"soon"};
+  return arr.some(v=>{
+    const t=legacy[v]||v;
+    if(t==="__later") return k==="soon"||k==="near"||k==="future";
+    return t===k;
+  });
 }
 function siRowClass(r){ return r.status==="متأخر"?"si-row-late":r.status==="مسدد"?"si-row-paid":r.status==="مستحق اليوم"?"si-row-today":r.status==="قادم"?"si-row-future":""; }
 function viewSalesInstallments(){
@@ -36956,7 +36980,7 @@ function viewSalesInstallments(){
       <div class="sales-inst-filter-grid si-collapsible">
         <div class="fld"><label>العميل</label>${siMsBuild("customer","كل العملاء", customers.map(v=>({v,label:v})))}</div>
         <div class="fld"><label>أمر البيع</label>${siMsBuild("order","كل أوامر البيع", orderList.map(v=>({v,label:v})))}</div>
-        <div class="fld"><label>حالة القسط</label>${siMsBuild("status","كل الحالات", ["مسدد","متأخر","قادم","بدون تاريخ"].map(v=>({v,label:v})))}</div>
+        <div class="fld"><label>حالة القسط</label>${siMsBuild("status","كل الحالات", [{v:"late",label:"مستحق"},{v:"today",label:"مستحق اليوم"},{v:"soon",label:"متبقي 1–7 أيام"},{v:"near",label:"قريب"},{v:"future",label:"جاري"},{v:"paid",label:"مسدد"},{v:"none",label:"بدون تاريخ"}])}</div>
         <div class="fld"><label>فرز حسب</label><select class="inp" id="siSortSel" onchange="salesInstallmentUI.sort=this.value;salesInstallmentUI.dir='asc';renderSalesInstallments()">${sorts.map(([v,l])=>`<option value="${v}" ${u.sort===v?"selected":""}>${l}</option>`).join("")}</select></div>
         <div class="fld"><label>استحقاق من</label><input class="inp" type="date" value="${escapeAttr(f.from)}" onchange="salesInstallmentFilters.from=this.value;renderSalesInstallments()"></div>
         <div class="fld"><label>استحقاق إلى</label><input class="inp" type="date" value="${escapeAttr(f.to)}" onchange="salesInstallmentFilters.to=this.value;renderSalesInstallments()"></div>
@@ -36986,7 +37010,7 @@ function renderSalesInstallments(){
   const body=rows.map(r=>`<tr class="${siRowClass(r)}">${cols.map(c=>{
     const v=escapeHtml(siCell(r,c)); 
     if(c.k==="order") return `<td class="si-order">${v}</td>`;
-    if(c.k==="status"){ const sc=r.status==="مسدد"?"si-status-paid":r.status==="متأخر"?"si-status-late":r.status==="مستحق اليوم"?"si-status-today":r.status==="قادم"?"si-status-future":"si-status-none"; return `<td><span class="si-status ${sc}">${v}</span></td>`; }
+    if(c.k==="status"){ const sc="si-status-"+siStatusInfo(r).kind; return `<td><span class="si-status ${sc}">${v}</span></td>`; }
     return `<td class="${numKeys.has(c.k)||c.pay!==undefined?'si-num':''}${c.k==="label"?' si-lbl':''}">${c.k==="remaining"?`<b>${v}</b>`:v}</td>`;
   }).join("")}</tr>`).join("");
   const sumPay=i=>rows.reduce((a,r)=>a+((r.pays||[])[i]||0),0), sumDiff=rows.reduce((a,r)=>a+r.paid-r.amount,0);
@@ -42161,7 +42185,7 @@ if('serviceWorker' in navigator){
 (function(){
   let pend=false;
   const fit=()=>{ pend=false;
-    const ws=[...document.querySelectorAll(".content .tbl-wrap")].filter(w=>!w.classList.contains("sup-grouped-wrap"));
+    const ws=[...document.querySelectorAll(".content .tbl-wrap")].filter(w=>!w.classList.contains("sup-grouped-wrap")&&!w.closest(".tx-page"));   /* gz81: جداول الخزينة ليها مُلائم واحد بس */
     const hs=ws.map(w=>{ const r=w.getBoundingClientRect(); return r.width?Math.max(220,Math.floor(innerHeight-r.top-14)):null; });
     ws.forEach((w,i)=>{ if(hs[i]!=null) w.style.maxHeight=hs[i]+"px"; });
   };
@@ -51318,7 +51342,7 @@ async function txUnpostRun(id,direction){
     const h=window.innerHeight-top-34;
     w.style.maxHeight=Math.max(240,h)+"px";
   }
-  const SELS=[".sales-inst-page .sales-inst-table-wrap",".tx-page .tbl-wrap"];
+  const SELS=[".sales-inst-page .sales-inst-table-wrap"];   /* gz81: .tx-page .tbl-wrap اتشال — مُلائم واحد بس */
   const fitAll=()=>SELS.forEach(fit);
   const later=()=>{ fitAll(); requestAnimationFrame(fitAll); setTimeout(fitAll,200); };
   [["renderSalesInstallments"],["renderTreasury"],["siToggle"],["txToggleFilters"]].forEach(([n])=>{
@@ -54184,35 +54208,82 @@ html body:not(#_) #content .tx-page table td .td-actions>*{white-space:nowrap!im
 html body:not(#_) #content .tx-page table td{height:auto!important}
 </style>
 <script>
-/* ضبط ارتفاع جدول التحصيل/المدفوع على مساحة الشاشة الفعلية: السكرول الأفقي وصف الإجمالي يفضلوا ظاهرين تحت */
+/* gz81: ارتفاع جدول التحصيل/المدفوع — مُلائم واحد بس، وقياس ثابت.
+   كان في 3 مُلائمين بيشتغلوا على نفس الجدول بثلاث نتايج مختلفة (555 / 535 / 220px) وكل واحد بيشتغل
+   بتريجر مختلف (resize / أي ضغطة بالـcapture / أي تغيير في DOM)، وواحد منهم كان بيحسب من
+   getBoundingClientRect().top اللي بيتغير مع السكرول ⇒ الجدول بيطول ويقصر والشاشة بتتحرك.
+   دلوقتي: قياس مرة واحدة بعد ما المحتوى يستقر + عند تغيير مقاس النافذة، بموضع ثابت (بيضيف scrollTop)
+   وتفاوت 24px وأرضية 220px (نفس أرضية التصميم القديم). */
 (function(){
   let raf=0, _fitBusy=false;
-  function fit(){ raf=0; if(_fitBusy) return; _fitBusy=true; try{
-    if(window.innerWidth<901) return;
+  function fit(force,snap){ raf=0; if(_fitBusy) return; _fitBusy=true; try{
+    const _c=document.getElementById("content"); if(!_c) return;
+    const cr=_c.getBoundingClientRect(), padB=parseFloat(getComputedStyle(_c).paddingBottom)||0;
+    const mobile=window.innerWidth<901;
     document.querySelectorAll("#content .tx-page .tbl-wrap").forEach(w=>{
-      const top=w.getBoundingClientRect().top; if(top<=0&&!w.offsetParent) return;
-      if(w.querySelector(".fa3-tbl")){ const _k=window.innerWidth+"x"+window.innerHeight+"|"+Math.round(top-(document.getElementById("content")||document.body).getBoundingClientRect().top+((document.getElementById("content")||{}).scrollTop||0)); if(w.dataset.fitKey===_k) return; w.dataset.fitKey=_k; }
-      const _c=document.getElementById("content"),_cr=_c?_c.getBoundingClientRect():null;
-      const h=_c?Math.max(220,Math.floor(_c.clientHeight-(parseFloat(getComputedStyle(_c).paddingBottom)||0)-(top-_cr.top+_c.scrollTop)-4-(()=>{let x=0,n=w.nextElementSibling;while(n){x+=n.offsetHeight+8;n=n.nextElementSibling;}return x;})())):Math.max(220,Math.floor(window.innerHeight-top-14));
-      // تفاوت 3px ما يُعدَّش — يمنع الاهتزاز لما بتظهر/تختفي شريط التمرير العمودي
+      if(!w.offsetParent) return;
+      const wr=w.getBoundingClientRect();
+      const topOff=wr.top-cr.top+_c.scrollTop;                 /* موضع ثابت مش متأثر بالسكرول */
+      if(w.querySelector(".fa3-tbl")){
+        const _k=window.innerWidth+"x"+window.innerHeight+"|"+Math.round(topOff);
+        if(w.dataset.fitKey===_k) return;
+        w.dataset.fitKey=_k;
+      }
+      /* على الديسكتوب بنحجز مكان البلوكات اللي تحت الجدول، على الموبايل الصفحة بتسكرول عادي */
+      let sib=0;
+      if(!mobile){ let n=w.nextElementSibling; while(n){ sib+=n.offsetHeight+8; n=n.nextElementSibling; } }
+      const h=Math.max(220,Math.floor(_c.clientHeight-padB-topOff-4-sib));
       const cur=parseInt(w.style.maxHeight,10)||0;
-      if(Math.abs(cur-h)>=3){ const _t=w.scrollTop,_l=w.scrollLeft; w.style.maxHeight=h+"px"; if(w.scrollTop!==_t) w.scrollTop=_t; if(w.scrollLeft!==_l) w.scrollLeft=_l; }
+      /* تفاوت 24px ما يُعدَّش — يمنع الاهتزاز لما شريط التمرير أو بلوك تحت الجدول يظهر */
+      if(force || Math.abs(cur-h)>=24){
+        const _t=w.scrollTop,_l=w.scrollLeft;
+        w.style.maxHeight=h+"px";
+        if(w.scrollTop!==_t) w.scrollTop=_t;
+        if(w.scrollLeft!==_l) w.scrollLeft=_l;
+      }
+      /* فرق 8px أو أقل = تقريب حدود مش تمرير حقيقي: نقفله بدل ما الشاشة تتحرك يمين وشمال */
+      if(w.scrollWidth-w.clientWidth<=8 && w.style.overflowX!=="hidden") w.style.overflowX="hidden";
+      /* إزاحة صغيرة عند الدخول (10px) بترجّع بداية الجدول لمكانه الصح */
+      if(snap && Math.abs(w.scrollLeft)<=12 && w.scrollLeft!==0) w.scrollLeft=0;
     });
   }catch(e){} finally{ _fitBusy=false; } }
-  function q(){ if(_fitBusy) return; if(!raf) raf=requestAnimationFrame(fit); }
-  window.addEventListener("resize",q);
-  const c=document.getElementById("content")||document.body;
-  // نراقب إضافة/إزالة العناصر فقط ونتجاهل كل حاجة جوة .tbl-wrap عشان ما نعملش لوب
-  const _mo=new MutationObserver(muts=>{
-    if(_fitBusy) return;
-    for(const m of muts){
-      const t=m.target;
-      if(t && t.closest && t.closest(".tbl-wrap")) continue;   // تغييرات داخل الجدول نفسه لا تستدعي إعادة فيت
-      return q();
-    }
-  });
-  _mo.observe(c,{childList:true,subtree:true});
-  setInterval(q,3000); setTimeout(q,300);
+  function q(force,snap){ if(_fitBusy) return; if(!raf) raf=requestAnimationFrame(function(){ fit(force,snap); }); }
+  window.addEventListener("resize",function(){ q(true); });
+  /* تشغيل محدود: أول ما جدول الخزينة يظهر نقيس مرتين ونفصل — مفيش مؤقت دايم ولا مراقب دايم */
+  (function(){
+    const _c=document.getElementById("content"); if(!_c) return;
+    let armed=true;
+    const mo=new MutationObserver(function(){
+      if(!armed) return;
+      if(!document.querySelector("#content .tx-page .tbl-wrap")) return;
+      armed=false; mo.disconnect();
+      setTimeout(function(){ q(false,true); },300);
+      setTimeout(function(){ q(false,true); },1500);
+    });
+    mo.observe(_c,{childList:true,subtree:true});
+    setTimeout(function(){ try{ mo.disconnect(); }catch(e){} },20000);
+  })();
+  /* نفس القياس عند دخول شاشة التحصيل/الدفع بالمسار اللي التطبيق بيستخدمه */
+  const _tx=window.txGo;
+  if(typeof _tx==="function"){
+    window.txGo=function(){
+      const r=_tx.apply(this,arguments);
+      setTimeout(function(){ q(false,true); },400);
+      setTimeout(function(){ q(false,true); },1500);
+      return r;
+    };
+  }
+  const _go=window.go;
+  if(typeof _go==="function"){
+    window.go=function(page){
+      const r=_go.apply(this,arguments);
+      if(page==="receipts"||page==="payments"||page==="treasuryTransfer"){
+        setTimeout(function(){ q(false,true); },400);
+        setTimeout(function(){ q(false,true); },1500);   /* قياس تاني بعد ما البلوكات تحت الجدول تستقر */
+      }
+      return r;
+    };
+  }
 })();
 </script>
 <script>
@@ -84626,11 +84697,9 @@ html body #content .tx-page .tx-bar:not(#_):not(#__){min-height:44px}
     var can=false;
     try{ can=!!(navigator.share&&navigator.canShare&&navigator.canShare({files:arr})); }catch(e){ can=false; }
     if(!can){
+      /* gz82: الأجهزة اللي مش بتدعم مشاركة الملفات (ديسكتوب) — تنزيل بس، من غير فتح واتساب */
       window.igShareDownload(arr,name);
-      var opened=opts.text?window.igWhatsAppText(opts.text,opts.phone):false;
-      warn(opened
-        ? "المشاركة المباشرة مش متاحة في المتصفح ده — نزّلنا الملف وفتحنا واتساب بالرسالة"
-        : "المشاركة المباشرة مش متاحة في المتصفح ده — تم تنزيل الملف، تقدر تبعته من واتساب");
+      warn("تم تنزيل الملف، تقدر تبعته من واتساب");
       if(typeof opts.onDone==="function") opts.onDone(false);
       return Promise.resolve(false);
     }
@@ -84666,4 +84735,22 @@ html body #content .tx-page .tx-bar:not(#_):not(#__){min-height:44px}
   };
 })();
 </script>
-
+<style id="gz81-stable-scroll">
+/* gz81: شريط تمرير #content بيحجز مكانه دايمًا — لما كان بيظهر ويختفي كان بزحزح المحتوى ~16px أفقيًا
+   (وده «الشاشة بتتحرك يمين وشمال») وبيخلّي أعمدة الجدول تعيد القياس. */
+html body #content:not(#_):not(#__){scrollbar-gutter:stable}
+html body #content .tx-page .tbl-wrap:not(#_):not(#__){overflow-anchor:none}
+</style>
+<style id="gz83-inst-status">
+/* gz83: ألوان عمود الحالة — مستحق أحمر ⚠ / مستحق اليوم أصفر / متبقي N أيام محايد 🔔 / قريب أصفر 🔔 / جاري أزرق ⏱ / مسدد أخضر */
+html body #content .si-status.si-status-late{background:#ffc7ce;color:#9c0006!important}
+html body #content .si-status.si-status-late::before{content:"⚠ "}
+html body #content .si-status.si-status-today{background:#fff3cd;color:#856404!important}
+html body #content .si-status.si-status-today::before{content:"🔔 "}
+html body #content .si-status.si-status-soon{background:#f1f5f9;color:#0f2a52!important}
+html body #content .si-status.si-status-soon::before{content:"🔔 "}
+html body #content .si-status.si-status-near{background:#fff3cd;color:#856404!important}
+html body #content .si-status.si-status-near::before{content:"🔔 "}
+html body #content .si-status.si-status-future{background:#bdd7ee;color:#1f4e78!important}
+html body #content .si-status.si-status-future::before{content:"⏱ "}
+</style>
