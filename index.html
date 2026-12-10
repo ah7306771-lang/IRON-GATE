@@ -45965,6 +45965,11 @@ function txRowActions(e,direction){
   return h;
 }
 function txRowActionsBase(e,direction){
+  /* صف مرآة لتحويل بين الخزن/العهد: التعديل وإلغاء الترحيل من شاشة التحويل — والأزرار بتقرأ القيد من التحويل نفسه */
+  if(e&&e.entryKind==="transfer_view"){
+    const _p=txIsPosted(e), _tid=escapeHtml(String(e._trfId||""));
+    return `<div class="td-actions">${_p?`<span class="tx-posted" title="مُرحّل من شاشة التحويل أو العهدة">✔ مُرحّل ${escapeHtml(String(e.postedEntryNo||""))}</span><button class="tx-view-entry-btn" onclick="trfViewEntry('${_tid}')">عرض القيد</button>`:`<span class="tx-unposted">غير مُرحّل</span>`}<button onclick="trfOpenFromBank('${_tid}')" title="التعديل وإلغاء الترحيل بيتموا من شاشة «التحويل بين الخزن والبنوك»">🔁 فتح التحويل</button></div>`;
+  }
   if(e.chqImpact==="endorseOut"){
     const ch=(state.treasuryEntries||[]).find(x=>x.id===e.endorseChequeId);
     if(txIsPosted(e)) return `<div class="td-actions"><span class="tx-posted">✔ مُرحّل ${escapeHtml(String(e.postedEntryNo||""))}</span>${ch?`<button class="tx-view-entry-btn" onclick="chqViewEntry('${ch.id}','in')">عرض القيد</button>`:""}<span class="chip warn">🔁 تظهير شيك</span></div>`;
@@ -46330,17 +46335,26 @@ function trfStmtRows(code,kind,from,to,q,direction){
 
 
 /* التحويلات الداخلية بتظهر تلقائيًا (للعرض فقط) في المدفوعات للحساب المحوَّل منه وفي التحصيلات للحساب المحوَّل إليه */
+window.trfOpenFromBank=function(trfId){
+  let t=null; try{ t=(state.treasuryTransfers||[]).find(x=>String(x.id)===String(trfId)); }catch(_){}
+  try{
+    if(t&&t.toKind==="custody"&&typeof trfSetTab==="function") trfSetTab("cust");
+    else go("treasuryTransfer");
+  }catch(e){ toast("افتح شاشة «التحويل بين الخزن والبنوك» للتعديل أو إلغاء الترحيل","err"); }
+};
 function trfVirtualRows(direction){
   const out=[];
   (state.treasuryTransfers||[]).forEach(t=>{
     if(direction==="in"&&t.toKind==="custody") return;
     const isIn=direction==="in", k=isIn?t.toKind:t.fromKind, c=isIn?t.to:t.from, ok=isIn?t.fromKind:t.toKind, oc=isIn?t.from:t.to;
-    out.push({id:"trfv_"+t.id+"_"+direction,entryKind:"transfer_view",direction,no:"ح-"+t.no,date:t.date,method:k==="safe"?"cash":"transfer",status:k==="safe"?"cash":"transfer",treasury:c,amount:t.amount,refNo:t.refNo||"",notes:t.notes||"",postedEntryId:t.postedEntryId,postedEntryNo:t.postedEntryNo,createdAt:t.createdAt,_trfId:t.id,_label:"🔁 تحويل داخلي "+(isIn?"وارد من ":"صادر إلى ")+trfAccLabel(ok,oc).slice(3)});
+    /* الحالة مصدرها الوحيد القيد نفسه (trfIsPosted) — مش postedEntryId المحفوظ على سجل التحويل */
+    const _ip=trfIsPosted(t);
+    out.push({id:"trfv_"+t.id+"_"+direction,entryKind:"transfer_view",direction,no:"ح-"+t.no,date:t.date,method:k==="safe"?"cash":"transfer",status:k==="safe"?"cash":"transfer",treasury:c,amount:t.amount,refNo:t.refNo||"",notes:t.notes||"",postedEntryId:_ip?(t.postedEntryId||null):null,postedEntryNo:_ip?(t.postedEntryNo||null):null,createdAt:t.createdAt,_trfId:t.id,_label:"🔁 تحويل داخلي "+(isIn?"وارد من ":"صادر إلى ")+trfAccLabel(ok,oc).slice(3)});
   });
   return out;
 }
 function trfVirtActions(e){
-  return `<div class="td-actions">${e.postedEntryId?`<span class="tx-posted">✔ مُرحّل ${escapeHtml(String(e.postedEntryNo||""))}</span>`:`<span class="tx-unposted">غير مُرحّل</span>`}<button onclick="go('treasuryTransfer')">فتح التحويل</button></div>`;
+  return `<div class="td-actions">${e.postedEntryId?`<span class="tx-posted">✔ مُرحّل ${escapeHtml(String(e.postedEntryNo||""))}</span>`:`<span class="tx-unposted">غير مُرحّل</span>`}<button onclick="trfOpenFromBank('${escapeHtml(String(e._trfId||""))}')" title="التعديل وإلغاء الترحيل بيتموا من شاشة «التحويل بين الخزن والبنوك»">🔁 فتح التحويل</button></div>`;
 }
 /* ===================================================================
    تقارير وشاشات البرنامج — عرض كل الأسماء وتغيير مسمياتها
@@ -47393,6 +47407,16 @@ async function unpost(id){
     if(q.error) throw q.error;
     { const _px=xferPair(r); if(_px) Object.assign(_px,{gl_entry_id:null,gl_entry_no:null,posted_at:null,posted_by:null}); }
     Object.assign(r,{gl_entry_id:null,gl_entry_no:null,posted_at:null,posted_by:null});
+    /* فضّي حالة الترحيل على سجل التحويل المرتبط (صف البنك بيقرأ منها) */
+    try{
+      let _hit=false;
+      (state.treasuryTransfers||[]).forEach(t=>{
+        if(!t||t.toKind!=="custody"||String(t.custodyEntryId||"")!==String(r.id)) return;
+        if(t.postedEntryId||t.postedEntryNo||t.postedAt||t.postedBy) _hit=true;
+        delete t.postedEntryId; delete t.postedEntryNo; delete t.postedAt; delete t.postedBy;
+      });
+      if(_hit) saveState();
+    }catch(_){}
     try{ audit("إلغاء ترحيل حركة عهدة","عهدة "+a.code+" — قيد "+no); }catch(_){}
     toast("تم إلغاء ترحيل القيد "+no+warn,warn?"err":"ok"); changed();
   }catch(e){
@@ -51150,6 +51174,11 @@ function txCanUnpost(e,direction){
   return txCanPost(e,direction||e.direction);
 }
 async function txUnpost(id,direction){
+  if(/^trfv_/.test(String(id||""))){
+    toast("الحركة دي تحويل بين الخزن/العهد — التعديل وإلغاء الترحيل بيتموا من شاشة «التحويل بين الخزن والبنوك»","err");
+    try{ trfOpenFromBank(String(id).replace(/^trfv_/,"").replace(/_(in|out)$/,"")); }catch(_){}
+    return;
+  }
   const e=(state.treasuryEntries||[]).find(x=>x.id===id); if(!e||!txCanUnpost(e,direction)) return;
   const isIn=(direction||e.direction)==="in", title=isIn?"التحصيل":"الدفعة";
   const linked=(state.treasuryEntries||[]).filter(x=>x.id!==e.id&&x.postedEntryId&&x.postedEntryId===e.postedEntryId);
