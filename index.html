@@ -13120,20 +13120,63 @@ function glEntryMoveRecord(delta){const list=[...glState.entries].sort((a,b)=>St
 function glEntrySearchRecord(raw){const q=String(raw??document.getElementById('glEntryQuickSearch')?.value??'').trim();if(!q)return toast('اكتب رقم القيد أو جزءًا من البيان للبحث','err');const v=q.toLowerCase();const list=[...glState.entries].sort((a,b)=>String(a.entry_date||'').localeCompare(String(b.entry_date||''))||String(a.entry_no||'').localeCompare(String(b.entry_no||''),'en',{numeric:true}));const e=list.find(x=>String(x.entry_no||'').toLowerCase().includes(v)||String(x.description||'').toLowerCase().includes(v));if(!e)return toast('لا يوجد قيد مطابق','err');glSelectEntryRecord(e.id);const box=document.getElementById('glEntryQuickSearch');if(box)box.value=q;}
 if(!window.__glEntryHotkeysInstalled){window.__glEntryHotkeysInstalled=true;document.addEventListener('keydown',function(ev){if(currentPage!=='gl'||glState.tab!=='entries')return;const tag=(ev.target&&ev.target.tagName||'').toLowerCase(),typing=['input','textarea','select'].includes(tag)||ev.target?.isContentEditable;if(ev.ctrlKey&&ev.key.toLowerCase()==='n'){if(typing)return;ev.preventDefault();glAddEntry();}else if(ev.ctrlKey&&ev.key.toLowerCase()==='f'){if(typing)return;ev.preventDefault();document.getElementById('glEntryQuickSearch')?.focus();}else if(ev.altKey&&ev.key==='ArrowLeft'){ev.preventDefault();glEntryMoveRecord(-1);}else if(ev.altKey&&ev.key==='ArrowRight'){ev.preventDefault();glEntryMoveRecord(1);}});}
 
+/* ===== حذف مسودة قيد: فحص الارتباطات ← فصل سجل التدقيق ← تنظيف المصدر ← البنود ← القيد ===== */
+const GL_DEL_FK={'fa_posting_audit_gl_entry_id_fkey':'سجل تدقيق الأصول (fa_posting_audit)','fa_assets_purchase_entry_id_fkey':'بطاقة أصل مربوطة بالقيد (fa_assets)','gl_entry_lines_entry_id_fkey':'بنود القيد (gl_entry_lines)','gl_posting_sources_entry_id_fkey':'مصدر الترحيل (gl_posting_sources)'};
+function glDelNoTable(err){const m=String((err&&(err.message||err))||'');return /42P01|does not exist|schema cache|Could not find the table|Could not find the '.*' column/i.test(m);}
+function glDelErrMsg(err){
+  const m=String((err&&(err.message||err))||'').trim();
+  const c=(m.match(/constraint "([^"]+)"/i)||[])[1]||'';
+  if(c&&GL_DEL_FK[c])return 'القيد لسه مرتبط بـ '+GL_DEL_FK[c];
+  if(/23503|violates foreign key/i.test(m))return 'القيد لسه مرتبط بسجل آخر في قاعدة البيانات'+(c?' ('+c+')':'');
+  if(/permission denied|row-level security|violates row-level/i.test(m))return 'مفيش صلاحية كافية لفك ارتباط القيد أو حذفه — راجع صلاحيات المستخدم على القيود والأصول';
+  if(glDelNoTable(err))return 'جدول أو عمود مطلوب غير موجود في قاعدة البيانات: '+m;
+  return m||'خطأ غير معروف';
+}
+function glDelBlock(title,msg){try{_igDialog({title:title,msg:msg,ok:'حسنًا',single:true});}catch(_){toast(msg,'err');}}
+async function glDelAssetLinks(ids){
+  const out=new Map();if(!ids.length)return out;
+  let r=null;
+  try{r=await sb.from('fa_assets').select('id,asset_no,asset_name,purchase_entry_id').in('purchase_entry_id',ids);}
+  catch(err){if(glDelNoTable(err))return out;throw err;}
+  if(r&&r.error){if(glDelNoTable(r.error))return out;throw new Error('تعذر فحص ارتباط القيود بالأصول: '+glDelErrMsg(r.error));}
+  ((r&&r.data)||[]).forEach(a=>{if(a&&a.purchase_entry_id&&!out.has(a.purchase_entry_id))out.set(a.purchase_entry_id,a);});
+  return out;
+}
+async function glDelDetachAudit(id,no){
+  let r=null;
+  try{r=await sb.from('fa_posting_audit').select('id').eq('gl_entry_id',id).limit(1);}
+  catch(err){if(glDelNoTable(err))return {ok:true};throw err;}
+  if(r&&r.error){if(glDelNoTable(r.error))return {ok:true};return {ok:false,msg:'تعذر فحص سجل تدقيق الأصول للقيد '+no+': '+glDelErrMsg(r.error)};}
+  if(!((r&&r.data)||[]).length)return {ok:true};
+  const up=await sb.from('fa_posting_audit').update({gl_entry_id:null}).eq('gl_entry_id',id);
+  if(up&&up.error){if(glDelNoTable(up.error))return {ok:true};return {ok:false,msg:'سجل تدقيق الأصول (fa_posting_audit) رفض فك ارتباطه بالقيد '+no+': '+glDelErrMsg(up.error)+' — القيد لم يُحذف.'};}
+  return {ok:true,detached:true};
+}
+async function glDelOneDraft(id){
+  const sr=await sb.from('gl_posting_sources').delete().eq('entry_id',id);if(sr.error&&!glDelNoTable(sr.error))throw sr.error;
+  const lr=await sb.from('gl_entry_lines').delete().eq('entry_id',id);if(lr.error)throw lr.error;
+  const er=await sb.from('gl_entries').delete().eq('id',id).eq('status','draft');if(er.error)throw er.error;
+  return {ok:true};
+}
 async function glDeleteDraftEntry(id){
   if(!glCan('edit'))return toast('لا تملك صلاحية حذف القيد','err');
   const e=glState.entries.find(x=>x.id===id);if(!e)return toast('القيد غير موجود','err');
   if(e.status!=='draft')return toast('الحذف متاح للمسودات فقط؛ لا يمكن حذف قيد مُرحّل','err');
+  const no=e.entry_no||String(id).slice(0,8);
   const totalD=Number(e.total_debit)||0;
-  const ok=await askConfirm(`تأكيد حذف المسودة رقم ${e.entry_no||e.id.slice(0,8)} بقيمة ${glNum(totalD)}؟\nلا يمكن التراجع عن الحذف.`,{title:"حذف قيد مسودة",ok:"نعم، احذف",cancel:"إلغاء",danger:true});
+  const ok=await askConfirm(`تأكيد حذف المسودة رقم ${no} بقيمة ${glNum(totalD)}؟\nلا يمكن التراجع عن الحذف.`,{title:"حذف قيد مسودة",ok:"نعم، احذف",cancel:"إلغاء",danger:true});
   if(!ok)return;
   try{
-    const lr=await sb.from('gl_entry_lines').delete().eq('entry_id',e.id);if(lr.error)throw lr.error;
-    const er=await sb.from('gl_entries').delete().eq('id',e.id).eq('status','draft');if(er.error)throw er.error;
-    if(glSelectedEntryId===id) glSelectedEntryId=null;
+    const links=await glDelAssetLinks([id]);
+    if(links.has(id)){const a=links.get(id);return glDelBlock('مش هينفع نحذف القيد '+no,'القيد مربوط ببطاقة الأصل '+(a.asset_no||'')+(a.asset_name?' — '+a.asset_name:'')+'.\nافصل الأصل عن القيد من شاشة الأصول الأول، وبعدها تقدر تحذف المسودة.');}
+    const au=await glDelDetachAudit(id,no);
+    if(!au.ok)return glDelBlock('مش هينفع نحذف القيد '+no,au.msg);
+    await glDelOneDraft(id);
+    if(glSelectedEntryId===id)glSelectedEntryId=null;
     toast('✓ تم حذف المسودة','ok');await glLoad(true);
-  }catch(err){toast('تعذر حذف القيد: '+(err.message||err),'err');}
+  }catch(err){toast('تعذر حذف القيد: '+glDelErrMsg(err),'err');}
 }
+
 function glToggleChk(id,on){if(!window.glChecked)window.glChecked=new Set();if(on)window.glChecked.add(id);else window.glChecked.delete(id);glRender();}
 function glToggleAllChk(on){if(!window.glChecked)window.glChecked=new Set();window.glChecked.clear();if(on)glState.entries.filter(e=>e.status==='draft').forEach(e=>window.glChecked.add(e.id));glRender();}
 async function glDeleteCheckedEntries(){
@@ -13145,18 +13188,32 @@ async function glDeleteCheckedEntries(){
   const tot=list.reduce((s,e)=>s+(Number(e.total_debit)||0),0);
   const ok=await askConfirm(`تأكيد حذف ${list.length} قيد مسودة بإجمالي ${glNum(tot)}؟\nلا يمكن التراجع عن الحذف.`,{title:"حذف القيود المحددة",ok:"نعم، احذف",cancel:"إلغاء",danger:true});
   if(!ok)return;
-  try{
-    const del=list.map(e=>e.id);
-    for(let i=0;i<del.length;i+=100){
-      const part=del.slice(i,i+100);
-      const lr=await sb.from('gl_entry_lines').delete().in('entry_id',part);if(lr.error)throw lr.error;
-      const er=await sb.from('gl_entries').delete().in('id',part).eq('status','draft');if(er.error)throw er.error;
-    }
-    window.glChecked.clear();
-    if(del.includes(glSelectedEntryId))glSelectedEntryId=null;
-    toast('✓ تم حذف '+del.length+' مسودة','ok');await glLoad(true);
-  }catch(err){toast('تعذر حذف القيود: '+(err.message||err),'err');}
+  const del=list.map(e=>e.id);
+  let links;
+  try{links=await glDelAssetLinks(del);}
+  catch(err){return toast('تعذر فحص ارتباطات القيود: '+glDelErrMsg(err),'err');}
+  if(links.size){
+    const rows=[...links.keys()].map(eid=>{const e=glState.entries.find(x=>x.id===eid)||{},a=links.get(eid);return '• '+(e.entry_no||String(eid).slice(0,8))+' — بطاقة الأصل '+(a.asset_no||'')+(a.asset_name?' — '+a.asset_name:'');});
+    return glDelBlock('مفيش حذف — قيود مربوطة بأصول',rows.join('\n')+'\n\nافصل الأصول عن القيود من شاشة الأصول الأول، وبعدها أعِد المحاولة.\nلم يتم حذف أي قيد.');
+  }
+  let okN=0,failN=0;const errors=[],done=new Set();
+  for(const id of del){
+    const e=glState.entries.find(x=>x.id===id)||{id};
+    const no=e.entry_no||String(id).slice(0,8);
+    try{
+      const au=await glDelDetachAudit(id,no);
+      if(!au.ok){failN++;errors.push(no+' — '+au.msg);continue;}
+      await glDelOneDraft(id);
+      okN++;done.add(id);window.glChecked.delete(id);
+    }catch(err){failN++;errors.push(no+' — '+glDelErrMsg(err));}
+  }
+  if(done.has(glSelectedEntryId))glSelectedEntryId=null;
+  const summary=`انتهى الحذف — تم ${okN} / فشل ${failN}`;
+  toast(summary,failN?'err':'ok');
+  if(failN){try{_igDialog({title:"أخطاء في الحذف",msg:summary+"\n\n"+errors.slice(0,10).join("\n")+(errors.length>10?"\n…و "+(errors.length-10)+" خطأ آخر":""),ok:"حسنًا",single:true});}catch(_){}}
+  await glLoad(true);
 }
+
 async function glDeleteSelectedEntry(){ if(!glSelectedEntryId) return toast('اختر القيد أولاً','err'); return glDeleteDraftEntry(glSelectedEntryId); }
 
 // ترحيل القيود المحددة مع ديالوج اختيار اليومية
