@@ -18437,8 +18437,8 @@ async function igSharePdfFromHtml(html,baseName,title){
     try{ if(fr.contentDocument.fonts&&fr.contentDocument.fonts.ready) await fr.contentDocument.fonts.ready; }catch(e){}
     const pdf=await igReportToPdf(fr.contentWindow,window.html2canvas,window.jspdf);
     const file=new File([pdf.output("blob")],(baseName||"report")+".pdf",{type:"application/pdf"});
-    if(navigator.canShare&&navigator.canShare({files:[file]})){ await navigator.share({files:[file],title:title||baseName}); }
-    else { pdf.save(file.name); toast("المشاركة المباشرة غير متاحة في المتصفح ده — تم تحميل ملف PDF لتشاركه يدويًا","ok"); }
+    /* gz80: المشاركة في نفس دوسة المستخدم + fallback تنزيل لو المتصفح رفض */
+    await igShareFiles([file],{title:title||baseName, text:title||baseName, fileName:file.name, okMsg:false});
   }catch(e){ if(!(e&&e.name==="AbortError")){ console.error(e); toast("تعذّر تجهيز ملف المشاركة: "+((e&&e.message)||e),"err"); } }
   finally{ fr.remove(); }
 }
@@ -18470,34 +18470,67 @@ function openReportPreview(html,title,fileBase,pdfBuilder,shareName){
   const IG_ASCII=${JSON.stringify(igShareAscii(shareName))};
   const IG_PDF_FILE=IG_SHARE_NAME?(IG_ASCII+(IG_ASCII!==IG_SHARE_NAME?' - '+new Date().toISOString().slice(0,10):'')+'.pdf'):SAFE_PDF_BASE+'_'+new Date().toISOString().slice(0,10)+'.pdf';
   ${igReportToPdf.toString()}
+  async function igPdfBlobReady(){
+    if(window.__igPdfBlob) return window.__igPdfBlob;
+    let pdf=null;
+    if(window.__igVectorPdf){ try{ pdf=await window.__igVectorPdf(); }catch(err){ console.error(err); } }
+    if(!pdf){
+      if(!window.html2canvas||!window.jspdf||!window.jspdf.jsPDF) throw new Error('مكتبات إنشاء PDF غير متاحة');
+      pdf=await igReportToPdf(window,window.html2canvas,window.jspdf);
+    }
+    window.__igPdfBlob=pdf.output('blob');
+    return window.__igPdfBlob;
+  }
+  function igPdfSave(blob){
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(blob);a.download=IG_PDF_FILE;
+    document.body.appendChild(a);a.click();setTimeout(function(){a.remove();URL.revokeObjectURL(a.href);},4000);
+  }
   async function downloadVectorPdf(){
     const b=document.getElementById('igPdfDl');
     try{
       if(b){b.disabled=true;b.textContent='جارٍ التجهيز…';}
-      const pdf=await window.__igVectorPdf();
-      const blob=pdf.output('blob'),a=document.createElement('a');
-      a.href=URL.createObjectURL(blob);a.download=IG_PDF_FILE;
-      document.body.appendChild(a);a.click();setTimeout(function(){a.remove();URL.revokeObjectURL(a.href);},4000);
+      igPdfSave(await igPdfBlobReady());
     }catch(e){alert('تعذّر تجهيز ملف PDF: '+(e.message||e));}
     finally{if(b){b.disabled=false;b.textContent='⬇ تحميل PDF';}}
   }
-  async function shareReportPreview(){
+  /* gz80: المشاركة لازم تتنادى في نفس دوسة المستخدم — الملف بيتجهّز مسبقًا بعد فتح المعاينة */
+  function shareReportPreview(){
     const title=IG_SHARE_NAME||window.IG_BASE_TITLE||document.title||((window.coBrandName&&window.coBrandName())||"اسم الشركة")+" — تقرير";
     const btn=document.querySelector('.report-preview-toolbar button');
-    try{
-      if(btn){btn.disabled=true;btn.textContent='جارٍ تجهيز PDF…';}
-      let pdf=null;
-      if(window.__igVectorPdf){ try{ pdf=await window.__igVectorPdf(); }catch(err){ console.error(err); } }
-      if(!pdf){
-        if(!window.html2canvas||!window.jspdf||!window.jspdf.jsPDF) throw new Error('مكتبات إنشاء PDF غير متاحة');
-        pdf=await igReportToPdf(window,window.html2canvas,window.jspdf);
+    const reset=function(){ if(btn){btn.disabled=false;btn.textContent='↗ مشاركة';} };
+    const fire=function(blob){
+      const file=new File([blob],IG_PDF_FILE,{type:'application/pdf'});
+      let can=false;
+      try{ can=!!(navigator.share&&navigator.canShare&&navigator.canShare({files:[file]})); }catch(e){ can=false; }
+      if(!can){
+        igPdfSave(blob); reset();
+        alert('المشاركة المباشرة غير مدعومة في هذا المتصفح؛ تم تنزيل التقرير PDF بنفس تنسيق الطباعة لتتمكن من إرساله.');
+        return;
       }
-      const blob=pdf.output('blob'),file=new File([blob],IG_PDF_FILE,{type:'application/pdf'});
-      if(navigator.share&&navigator.canShare&&navigator.canShare({files:[file]})){await navigator.share({files:[file],title,text:title});}
-      else {pdf.save(file.name);alert('المشاركة المباشرة غير مدعومة في هذا المتصفح؛ تم تنزيل التقرير PDF بنفس تنسيق الطباعة لتتمكن من إرساله.');}
-    }catch(e){if(e&&e.name!=='AbortError')alert('تعذّر تجهيز ملف المشاركة: '+(e.message||e));}
-    finally{if(btn){btn.disabled=false;btn.textContent='↗ مشاركة';}}
+      if(btn){btn.disabled=true;btn.textContent='جارٍ المشاركة…';}
+      Promise.resolve(navigator.share({files:[file],title:title,text:title})).then(function(){ reset(); }).catch(function(e){
+        reset();
+        if(e&&e.name==='AbortError') return;
+        igPdfSave(blob);
+        alert(e&&e.name==='NotAllowedError'
+          ? 'المتصفح محتاج دوسة جديدة على «مشاركة» — الملف اتنزل، واضغط الزرار تاني وهتفتح قائمة المشاركة فورًا.'
+          : 'تعذّرت المشاركة — تم تنزيل الملف، تقدر تبعته من واتساب.');
+      });
+    };
+    if(window.__igPdfBlob){ fire(window.__igPdfBlob); return; }
+    if(btn){btn.disabled=true;btn.textContent='جارٍ تجهيز PDF…';}
+    igPdfBlobReady().then(function(b){ reset(); fire(b); }).catch(function(e){ reset(); alert('تعذّر تجهيز ملف المشاركة: '+(e.message||e)); });
   }
+  (function igWarmSharePdf(){
+    let tries=0;
+    const tick=function(){
+      if(window.__igPdfBlob) return;
+      if(!window.__igVectorPdf && tries<10){ tries++; setTimeout(tick,400); return; }
+      igPdfBlobReady().catch(function(e){ console.warn('warm share pdf failed',e); });
+    };
+    setTimeout(tick,700);
+  })();
   <\/script>`;
   // مكتبات PDF يجب تحميلها داخل نافذة المعاينة نفسها، وليس الاعتماد على نافذة التطبيق الأصلية.
   const pdfLibraries='<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"><\/script><script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"><\/script>';
@@ -28938,7 +28971,9 @@ async function supPrintInvoiceForKey(key){
     build: supBuildInvoicePages, paperId: "invPaper",
     vector: async ()=>{ const p=document.getElementById("invPaper"); if(!p) return null; await igPrepPaper(p); return p.scrollHeight>1560?null:p; },
     download: `supDownloadInvoicePdf('${escapeAttr(fileName)}')`,
-    share:    `supShareInvoicePdf('${escapeAttr(fileName)}')`
+    share:    `supShareInvoicePdf('${escapeAttr(fileName)}')`,
+    shareKey:  ()=>supInvoiceShareKey(fileName),
+    shareWarm: ()=>supInvoiceShareFile(fileName).then(f=>[f])
   });
 }
 /* (v29) تحميل صورة (شعار/ختم) كـ data URL لاستخدامها في PDF النصي — اختياري، يرجع null عند الفشل */
@@ -29212,40 +29247,34 @@ async function supDownloadInvoicePdf(fileName){
     toast("تم تحميل الفاتورة ✓","ok");
   }catch(e){ console.error(e); toast("تعذّر إنشاء الملف: "+e.message,"err"); }
 }
-async function supShareInvoicePdf(fileName){
-  try{
-    const inv=window.__igSiCurrentInv||null;
-    if(inv&&!document.getElementById("invPaper")){
-      try{
-        const pdf=await supInvoiceVectorPdf(inv);
-        const safe=igSafeFileName(String(fileName||"Sales_Invoice").replace(/\.pdf$/i,""),".pdf");
-        const file=new File([pdf.output("blob")],safe,{type:"application/pdf"});
-        if(navigator.canShare&&navigator.canShare({files:[file]})){
-          await navigator.share({files:[file],title:"فاتورة مبيعات - "+((window.coBrandName&&window.coBrandName())||"اسم الشركة"),text:"فاتورة مبيعات"});
-          toast("تمت المشاركة ✓","ok");
-          return;
-        }
-        pdf.save(safe);
-        toast("المشاركة المباشرة غير متاحة في المتصفح ده — تم تحميل ملف PDF لتشاركه يدويًا","ok");
-        return;
-      }catch(e){ console.warn("designed invoice pdf failed, using generic vector fallback",e); }
-    }
-    /* المشاركة = نفس ورقة الطباعة بالظبط (صورة الورقة المرسومة بالمتصفح: RTL والأقواس واللوجو والختم صح) */
-    const blob = document.getElementById("invPaper") ? igPagesToPdfBlob(await supBuildInvoicePages()) : await supBuildInvoicePdfBlob();
-    const safe = igSafeFileName(String(fileName||"Sales_Invoice").replace(/\.pdf$/i,""),".pdf");
-    const file = new File([blob], safe, { type:"application/pdf" });
-    if(navigator.canShare && navigator.canShare({ files:[file] })){
-      await navigator.share({ files:[file], title:"فاتورة مبيعات - "+((window.coBrandName&&window.coBrandName())||"اسم الشركة"), text:"فاتورة مبيعات" });
-      toast("تمت المشاركة ✓","ok");
-    } else {
-      // fallback: نزل
-      const url = URL.createObjectURL(blob);
-      const a=document.createElement("a"); a.href=url; a.download=igSafeFileName(String(fileName||"Sales_Invoice").replace(/\.pdf$/i,""),".pdf");
-      document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(url);
-      toast("المشاركة غير مدعومة — تم التحميل بدلًا منها","warn");
-    }
-  }catch(e){ console.error(e); toast("تعذّر مشاركة الفاتورة: "+e.message,"err"); }
+function supInvoiceShareKey(fileName){
+  const safe=igSafeFileName(String(fileName||"Sales_Invoice").replace(/\.pdf$/i,""),".pdf");
+  return "invshare|"+safe;
 }
+/* gz80: نفس ملف المشاركة القديم بالظبط، بس بره الزرار عشان يتحضّر قبل الدوسة */
+async function supInvoiceShareFile(fileName){
+  const safe=igSafeFileName(String(fileName||"Sales_Invoice").replace(/\.pdf$/i,""),".pdf");
+  const inv=window.__igSiCurrentInv||null;
+  if(inv&&!document.getElementById("invPaper")){
+    try{ const pdf=await supInvoiceVectorPdf(inv); return new File([pdf.output("blob")],safe,{type:"application/pdf"}); }
+    catch(e){ console.warn("designed invoice pdf failed, using page images",e); }
+  }
+  const blob = document.getElementById("invPaper") ? igPagesToPdfBlob(await supBuildInvoicePages()) : await supBuildInvoicePdfBlob();
+  return new File([blob],safe,{type:"application/pdf"});
+}
+async function supShareInvoicePdf(fileName){
+  const safe=igSafeFileName(String(fileName||"Sales_Invoice").replace(/\.pdf$/i,""),".pdf");
+  const key=supInvoiceShareKey(fileName);
+  const opts={title:"فاتورة مبيعات - "+((window.coBrandName&&window.coBrandName())||"اسم الشركة"), text:"فاتورة مبيعات", fileName:safe, okMsg:"تمت المشاركة ✓"};
+  const ready=igShareTake(key);
+  if(ready){ await igShareFiles(ready,opts); return; }     /* الملف متجهّز: نفس دوسة المستخدم */
+  try{
+    const file=await supInvoiceShareFile(fileName);
+    igSharePut(key,[file]);
+    await igShareFiles([file],opts);
+  }catch(e){ console.error(e); toast("تعذّر مشاركة الفاتورة: "+((e&&e.message)||e),"err"); }
+}
+
 async function editShipment(id){
   if(!(await guard())) return;
   loadRecord("shipments",id,true);
@@ -30762,7 +30791,11 @@ function soStockRefresh(){
 function soStockShort(){
   var calc=soStockCalc(); if(!calc) return [];
   var out=[];
-  (soDraft.items||[]).forEach(function(it,i){ var c=calc[i]; if(c && c.hasQty && !c.ok) out.push({n:i+1,name:it.diameter,bal:c.bal,need:c.need}); });
+  (soDraft.items||[]).forEach(function(it,i){ var c=calc[i]; if(c && c.hasQty && !c.ok){
+    /* نفس تحويل لوحة الرصيد: من وحدة الأساس إلى وحدة السطر (طن مثلًا) — قبل كده كانت الأرقام بوحدة الأساس وبتظهر ×1000 */
+    var lu=null, un=""; try{ lu=uomResolve(it.diameter,it); }catch(e){} try{ un=uomLineName(it.diameter,it)||c.unit||""; }catch(e){ un=c.unit||""; }
+    var cv=function(v){ try{ return iuFromBaseQty(it.diameter,v,lu?lu.unitNo:undefined); }catch(e){ return v; } };
+    out.push({n:i+1,name:it.diameter,bal:cv(c.bal),need:cv(c.need),unit:un||"طن"}); } });
   return out;
 }
 
@@ -30864,7 +30897,7 @@ function soRenderItems(){
       <div class="mini itm"><label>الصنف</label>
         <select class="inp" onchange="soPickItem(${i},this.value)">${opts(it.group?igItemsOfS(it.group).map(x=>x.n):itemNames(),it.diameter,"اختر الصنف")}</select>
       </div>
-      <div class="mini unit"><label>الوحدة</label>${uomSelectHtml(it.diameter,it,"soSetUnit("+i+",this.value)")}</div>
+      <div class="mini unit"><label>الوحدة</label>${it.diameter?uomSelectHtml(it.diameter,it,"soSetUnit("+i+",this.value)",true):'<select class="inp" disabled title="اختر الصنف أولًا"><option>طن</option><option>كيلو</option></select>'}</div>
       <div class="mini type"><label>النوع</label>
         <select class="inp" onchange="soDraft.items[${i}].type=this.value;soRenderPreview()">${opts(state.types,it.type,"اختر")}</select>
       </div>
@@ -30885,7 +30918,7 @@ function soRenderItems(){
       <button class="rm-btn so-trash-btn" onclick="soDelItem(${i})" title="حذف الصنف" aria-label="حذف الصنف"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2m-9 0 1 14h8l1-14M10 10v7m4-7v7"/></svg></button>
       <div class="so-stk" id="soStk${i}"></div>
     </div>
-  `).join("")+soTotalsFootHtml(soDraft);
+  `).join("")+soTotalsFootHtml(soDraft)+'<div class="so-add-bottom"><button type="button" class="btn sm" onclick="soAddItem()">+ إضافة صنف</button></div>';
   soColsApply();
   if(soDraft){ const m=soDraft.discMode;   // توافق مع الأوامر القديمة (كانت طريقة خصم واحدة): نمسح الخصم غير المفعّل سابقًا
     if(m==="item") soDraft.invDiscVal=""; else if(m==="invoice") (soDraft.items||[]).forEach(it=>{ it.discVal=""; }); else if(m==="none"){ soDraft.invDiscVal=""; (soDraft.items||[]).forEach(it=>{ it.discVal=""; }); }
@@ -31236,8 +31269,8 @@ async function soSaveConfirmed(){
     const sh=soStockShort();
     if(sh.length){
       const nf=v=>Number(v).toLocaleString("en-US",{minimumFractionDigits:0,maximumFractionDigits:3});
-      const lines=sh.map(x=>"• سطر "+x.n+": "+x.name+" — الرصيد "+nf(x.bal)+" طن والمطلوب "+nf(x.need)+" طن").join("\n");
-      const _e=(typeof _igEsc==="function")?_igEsc:(s=>String(s)); const rich='<div class="sd-intro">في أصناف رصيدها في المخزن غير كافٍ بتاريخ الأمر:</div><ul class="sd-list">'+sh.map(x=>'<li><span class="sd-n">سطر '+_e(x.n)+'</span><span class="sd-nm">'+_e(x.name)+'</span><span class="sd-v">الرصيد <b>'+_e(nf(x.bal))+'</b> طن · المطلوب <b>'+_e(nf(x.need))+'</b> طن</span></li>').join("")+'</ul><div class="sd-q">تكمّل الحفظ؟</div>'; const go=await askConfirm("في أصناف رصيدها في المخزن غير كافٍ بتاريخ الأمر:\n"+lines+"\n\nتكمّل الحفظ؟",{title:"تنبيه — رصيد غير كافٍ",ok:"حفظ على أي حال",cancel:"رجوع",danger:false,cls:"ig-dlg-stock",html:rich});
+      const lines=sh.map(x=>"• سطر "+x.n+": "+x.name+" — الرصيد "+nf(x.bal)+" "+x.unit+" والمطلوب "+nf(x.need)+" "+x.unit).join("\n");
+      const _e=(typeof _igEsc==="function")?_igEsc:(s=>String(s)); const rich='<div class="sd-intro">في أصناف رصيدها في المخزن غير كافٍ بتاريخ الأمر:</div><ul class="sd-list">'+sh.map(x=>'<li><span class="sd-n">سطر '+_e(x.n)+'</span><span class="sd-nm">'+_e(x.name)+'</span><span class="sd-v">الرصيد <b>'+_e(nf(x.bal))+'</b> '+_e(x.unit)+' · المطلوب <b>'+_e(nf(x.need))+'</b> '+_e(x.unit)+'</span></li>').join("")+'</ul><div class="sd-q">تكمّل الحفظ؟</div>'; const go=await askConfirm("في أصناف رصيدها في المخزن غير كافٍ بتاريخ الأمر:\n"+lines+"\n\nتكمّل الحفظ؟",{title:"تنبيه — رصيد غير كافٍ",ok:"حفظ على أي حال",cancel:"رجوع",danger:false,cls:"ig-dlg-stock",html:rich});
       if(!go) return;
     }
   }catch(e){}
@@ -31423,6 +31456,20 @@ function igViewerClose(){
   document.removeEventListener("keydown", igViewerKey); igvCfg = null;
 }
 function igViewerKey(e){ if(e.key==="Escape") igViewerClose(); }
+/* gz80: تحضير ملف المشاركة بعد ما العرض يخلص، عشان زرار المشاركة يشتغل في نفس دوسة المستخدم */
+function igvWarmShare(){
+  try{
+    const c=igvCfg;
+    if(!c||typeof c.shareWarm!=="function") return;
+    setTimeout(function(){
+      try{
+        const key=(typeof c.shareKey==="function")?c.shareKey():c.shareKey;
+        if(!key) return;
+        igSharePrep(key, c.shareWarm);
+      }catch(e){ console.warn("share warm failed",e); }
+    }, 900);
+  }catch(e){}
+}
 async function igOpenViewer(cfg){
   igViewerClose(); igvCfg = cfg;
   // مقاس الطباعة A4 بدون هوامش (بيتضاف وقت العرض بس عشان ما يأثرش على باقي طباعات النظام)
@@ -31477,6 +31524,7 @@ async function igOpenViewer(cfg){
           fit(); if(window.ResizeObserver) new ResizeObserver(fit).observe(box);
         }
         ov.classList.add("igv-ready");
+        igvWarmShare();
         return;
       }
     }
@@ -31494,6 +31542,7 @@ async function igOpenViewer(cfg){
     if(document.getElementById("igViewer")!==ov) return;
     const c = document.getElementById("igvCount"); if(c) c.textContent = pages.length>1 ? " — "+pages.length+" صفحات" : "";
     ov.classList.add("igv-ready");
+    igvWarmShare();
   }catch(e){
     console.error(e);
     const host = document.getElementById("igvPages");
@@ -31631,8 +31680,20 @@ async function soSharePdf(){
     const paper = document.getElementById("soPaper");
     if(!paper) throw new Error("لم يتم العثور على ورقة أمر الشراء");
     const nm = igShareDocName("أمر-شراء", (soDraft && soDraft.orderNo) || "", (soDraft && soDraft.supplier) || "");
-    const ok = await igSharePdfFile(paper, nm, "أمر شراء " + String((soDraft && soDraft.orderNo) || ""), nm.replace(/-/g, " "));
-    if(ok) soStatus("تم فتح قائمة المشاركة — اختار واتساب أو أي تطبيق");
+    const ttl = "أمر شراء " + String((soDraft && soDraft.orderNo) || "");
+    /* المشاركة بنفس شكل المعاينة بالظبط (لوجو + ختم + تصميم الورقة): صفحات الورقة نفسها تتحوّل لـ PDF.
+       مولّد الـ PDF النصي كان بيعيد ترتيب المحتوى ويسقط الصور فيطلع الملف بشكل مختلف. بيرجع له فقط لو الصورة فشلت. */
+    let blob = null;
+    try{ const pages = await soBuildPages(); blob = igPagesToPdfBlob(pages); }catch(e){ console.warn("so share: image pages failed, using text pdf", e); }
+    if(!blob){
+      const ok0 = await igSharePdfFile(paper, nm, ttl, nm.replace(/-/g, " "));
+      if(ok0) soStatus("تم فتح قائمة المشاركة — اختار واتساب أو أي تطبيق");
+      return;
+    }
+    const fname = igShareNameClean(nm || "document").replace(/\s+/g, "-") + ".pdf";
+    const file = new File([blob], fname, {type:"application/pdf"});
+    const _okso=await igShareFiles([file],{title:ttl, text:nm.replace(/-/g, " "), fileName:fname, okMsg:false});
+    soStatus(_okso?"تم فتح قائمة المشاركة — اختار واتساب أو أي تطبيق":"");
   }catch(e){ soStatus("تعذّرت المشاركة: " + e.message, true); }
 }
 // شروط أمر البيع: لو من عرض سعر تظهر كما هي (قراءة فقط)، ولو من غير عرض سعر تُكتب يدويًا وتظهر في برنت الأمر
@@ -31756,7 +31817,8 @@ function soSaleView_(){
       paper.innerHTML=soSaleHtml(); await igPrepPaper(paper);
       return paper.scrollHeight>1560 ? null : paper;
     },
-    download:"soSaleDownloadPdf()", share:"soSaleSharePdf()", validate:soSaleValidate });
+    download:"soSaleDownloadPdf()", share:"soSaleSharePdf()", validate:soSaleValidate,
+    shareKey: soSaleShareKey, shareWarm: soSaleShareWarm });
 }
 async function soSaleDownloadPdf(ctx){
   if(ctx&&ctx.items) window.__soSaleCtx=JSON.parse(JSON.stringify(ctx)); else if(!document.getElementById("igViewer")&&!window.__soSaleKeep) window.__soSaleCtx=null;
@@ -31783,6 +31845,15 @@ async function soSaleSharePdf(ctx){
   }catch(e){ soStatus("تعذّرت المشاركة: "+e.message,true); }
 }
 /* طباعة أمر بيع من شاشة تتبع الشحنات: نفس دوال طباعة أمر البيع بالظبط، على نسخة من الأمر المحفوظ (ما بتلمسش مسودة شاشة أمر البيع) */
+function soSaleShareKey(){
+  const d=soDraft||{};
+  return igSharePdfFileKey(soSaleHtml(), igShareDocName("أمر-بيع", d.orderNo||"", d.customer||"")).key;
+}
+function soSaleShareWarm(){
+  const d=soDraft||{};
+  const meta=igSharePdfFileKey(soSaleHtml(), igShareDocName("أمر-بيع", d.orderNo||"", d.customer||""));
+  return igSharePdfFileBuild(meta.inner, meta.name, "أمر بيع "+String(d.orderNo||""), true).then(f=>f?[f]:[]);
+}
 function soSaleWith(fn){ const c=window.__soSaleCtx; if(!c) return fn(); const sv=soDraft; soDraft=c; try{ return fn(); } finally{ soDraft=sv; } }
 function soSaleValidate(){ return soSaleWith(soSaleValidate_); }
 function soSaleHtml(){ return soSaleWith(soSaleHtml_); }
@@ -32003,14 +32074,16 @@ function viewSaleOrderList(){
   return `<div class="tx-page">
   <div class="kpis compact tx-kpis tx-kpis-top">${k("إجمالي الأوامر",all.length)}${k("مفتوحة",open)}${k("مقفولة",all.length-open)}${k("بانتظار الاعتماد",pend)}</div>
   <div class="tx-bar">
-    <div class="tx-filters" style="display:flex">
+    <div class="tx-filters sol-flt" style="display:flex">
       <input class="inp tx-f-q" placeholder="بحث: رقم الأمر / عميل / مورد / مندوب / عنوان" value="${escapeAttr(soLF.q)}" oninput="soLF.q=this.value;soLF.limit=100;renderSaleOrderList()">
+      <div class="sol-flt-row">
       <select class="inp" onchange="soLF.status=this.value;soLF.limit=100;renderSaleOrderList()">
         <option value="">كل الحالات</option><option value="open" ${soLF.status==="open"?"selected":""}>مفتوح</option><option value="closed" ${soLF.status==="closed"?"selected":""}>مقفول</option><option value="pending" ${soLF.status==="pending"?"selected":""}>بانتظار الاعتماد</option>
       </select>
       <input class="inp" type="date" title="من تاريخ" value="${escapeAttr(soLF.from)}" onchange="soLF.from=this.value;renderSaleOrderList()">
       <input class="inp" type="date" title="إلى تاريخ" value="${escapeAttr(soLF.to)}" onchange="soLF.to=this.value;renderSaleOrderList()">
-      <button type="button" class="btn ghost" onclick="soLF={q:'',status:'',from:'',to:'',limit:100};go('saleOrderList')" title="مسح كل الفلاتر">مسح الكل</button>
+      <button type="button" class="btn ghost sol-flt-x" onclick="soLF={q:'',status:'',from:'',to:'',limit:100};go('saleOrderList')" title="مسح كل الفلاتر"><span class="sol-flt-x-d">مسح الكل</span><span class="sol-flt-x-m" aria-hidden="true">✕</span></button>
+      </div>
     </div>
     <div class="tx-actions"><span class="chip gold tx-count" id="solCount"></span>${can("saleOrder","add")?`<button type="button" class="btn tx-new" onclick="soListNew()">+ أمر بيع جديد</button>`:""}</div>
   </div>
@@ -32345,14 +32418,14 @@ async function qtSharePdf(){
   const e=qtValidate(); if(e){ qtStatus(e,true); return; }
   qtStatus("جارٍ تجهيز الملف للمشاركة…");
   try{
+    const _ckq="quote|"+qtFileName();
+    const _oqt={title:"عرض سعر - "+((window.coBrandName&&window.coBrandName())||"اسم الشركة"),text:"مستند عرض سعر",fileName:qtFileName(),okMsg:false};
+    const _rdyq=igShareTake(_ckq);
+    if(_rdyq){ const _okq0=await igShareFiles(_rdyq,_oqt); qtStatus(_okq0?"تمت المشاركة ✓":""); qtMarkSent(); return; }
     const b=await qtBuildPdfBlob(); const f=new File([b],qtFileName(),{type:"application/pdf"});
-    if(navigator.canShare&&navigator.canShare({files:[f]})){
-      await navigator.share({files:[f],title:"عرض سعر - "+((window.coBrandName&&window.coBrandName())||"اسم الشركة"),text:"مستند عرض سعر"}); qtStatus("تمت المشاركة ✓");
-    } else {
-      qtSaveAs(b);
-      window.open("https://wa.me/?text="+encodeURIComponent("تم تحميل ملف عرض السعر — سأرفقه هنا يدويًا."),"_blank");
-      qtStatus("تم تحميل الملف — أرفقه يدويًا في واتساب");
-    }
+    igSharePut(_ckq,[f]);
+    const _okq=await igShareFiles([f],_oqt);
+    qtStatus(_okq?"تمت المشاركة ✓":"");
     qtMarkSent();
   }catch(x){ if(x&&x.name==="AbortError") qtStatus("تم إلغاء المشاركة"); else qtStatus("تعذّرت المشاركة: "+x.message,true); }
 }
@@ -32364,6 +32437,8 @@ function qtPreview(){
     build: qtBuildPages, paperId: "qtPaper",
     vector: async ()=>{ qtRenderPreview(); const p=document.getElementById("qtPaper"); if(!p) return null; await igPrepPaper(p); return p.scrollHeight>1180?null:p; },
     download: "qtDownloadPdf()", share: "qtSharePdf()",
+    shareKey: ()=>"quote|"+qtFileName(),
+    shareWarm: async ()=>{ const b=await qtBuildPdfBlob(); return [new File([b],qtFileName(),{type:"application/pdf"})]; },
     validate: qtValidate,
     onPrint: qtMarkSent
   });
@@ -33917,13 +33992,17 @@ async function chequeViewShare(){
   const title="أوراق القبض وشيكات تحت التحصيل", rows=chequeRegisterFiltered();
   if(!rows.length){ toast("لا توجد شيكات للمشاركة","err"); return; }
   toast("جاري تجهيز ملف الكشف للمشاركة…","ok");
+  const _ckc="cheque|"+rows.length+"|"+sumChequeAmounts(rows);
+  const _rdyc=igShareTake(_ckc);
+  if(_rdyc){ await igShareFiles(_rdyc,{title:title, fileName:chequePdfName(), okMsg:false}); return; }
   const pdf=await chequeBuildPdf();
   if(pdf){
     try{
       const file=new File([pdf.output("blob")],chequePdfName(),{type:"application/pdf"});
-      if(navigator.canShare&&navigator.canShare({files:[file]})){ await navigator.share({files:[file],title}); return; }
+      igSharePut(_ckc,[file]);
+      await igShareFiles([file],{title:title, fileName:chequePdfName(), okMsg:false});
+      return;
     }catch(e){ if(e&&e.name==="AbortError") return; }
-    pdf.save(chequePdfName()); toast("المشاركة المباشرة غير متاحة في المتصفح ده — تم تحميل ملف PDF لتشاركه يدويًا","ok"); return;
   }
   const text=title+"\nعدد الشيكات: "+rows.length+" — الإجمالي: "+fmt(sumChequeAmounts(rows))+" "+(state.settings.currency||"ج.م");
   try{ if(navigator.share){ await navigator.share({title,text}); return; } await navigator.clipboard.writeText(text); toast("تم نسخ ملخص الكشف","ok"); }catch(e){}
@@ -35199,11 +35278,14 @@ async function brPdf(){ var pdf=await brBuildPdf(); if(!pdf) return; try{ pdf.sa
 async function brShare(){
   var rows=brFiltered(brTab); if(!rows.length){ toast("لا توجد بيانات للمشاركة","err"); return; }
   toast("جاري تجهيز التقرير للمشاركة…","ok");
+  var _ckb="br|"+brTab+"|"+rows.length;
+  var _rdyb=igShareTake(_ckb);
+  if(_rdyb){ await igShareFiles(_rdyb,{title:brDef(brTab).label, fileName:brFileName("pdf"), okMsg:false}); return; }
   var pdf=await brBuildPdf();
   if(pdf){
     try{ var file=new File([pdf.output("blob")],brFileName("pdf"),{type:"application/pdf"});
-      if(navigator.canShare&&navigator.canShare({files:[file]})){ await navigator.share({files:[file],title:brDef(brTab).label}); return; } }catch(e){ if(e&&e.name==="AbortError") return; }
-    try{ pdf.save(brFileName("pdf")); toast("المشاركة المباشرة غير متاحة — تم تحميل PDF لتشاركه","ok"); return; }catch(e){}
+      igSharePut(_ckb,[file]);
+      await igShareFiles([file],{title:brDef(brTab).label, fileName:brFileName("pdf"), okMsg:false}); return; }catch(e){ if(e&&e.name==="AbortError") return; }
   }
   var txt=brDef(brTab).label+" — "+rows.length+" حركة — الإجمالي "+brMoney(rows.reduce(function(a,r){return a+r.amount;},0))+" "+brCur();
   try{ if(navigator.share){ await navigator.share({title:brDef(brTab).label,text:txt}); return; } if(navigator.clipboard) await navigator.clipboard.writeText(txt); toast("تم نسخ ملخص التقرير","ok"); }catch(e){}
@@ -36178,7 +36260,7 @@ function renderSettlement(){
         <div class="td-actions">
           ${canTab("settlement","auto")?`<button onclick="settlementRunAutoFor('${escapeAttr(r.name)}')" title="تسكين آلي لهذا العميل">⚡</button>`:""}
           ${canTab("settlement","assistance")?`<button onclick="settlementRunAssistanceFor('${escapeAttr(r.name)}')" title="تسكين مساعدة لهذا العميل">✍️</button>`:""}
-          ${canTab("settlement","unallocate")?`<button class="del" ${canUnalloc?"":"disabled style=\"opacity:.4\""} onclick="settlementUnallocCustomer('${escapeAttr(r.name)}')" title="فك كل تسكينات هذا العميل">🔓 فك تسكين</button>`:""}
+          ${canTab("settlement","unallocate")?`<button class="del" onclick="settlementUnallocCustomer('${escapeAttr(r.name)}')" title="فك كل تسكينات هذا العميل">🔓 فك تسكين</button>`:""}
         </div>
       </td>
     </tr>`;
@@ -36388,8 +36470,9 @@ function settlementAssistUpdate(credit){
 // كل تحصيلات العميل اللي عليها تسكين (أي حالة: نقدي/تحويل/شيك لسه ما اتحصلش/مرتجع) — هي نفسها اللي بتظهر مسددة في شاشة التحصيلات
 function settlementAllocatedEntries(customer){
   const cust = String(customer||"").trim();
+  /* gz79: التحصيل بيتحسب متسكّن لو عليه توزيع قديم (allocations) أو توزيع من وحدة المبيعات (sales_receipt_allocations) */
   return (state.treasuryEntries||[]).filter(e=>e.direction==="in" && String(e.customer||"").trim()===cust
-    && (e.allocations||[]).some(a=>(+a.amount||0)>0));
+    && ((e.allocations||[]).some(a=>(+a.amount||0)>0) || settlementIgAllocated(e)>0.009));
 }
 // فك التسكين — يفك كل التسديدات اللي اتسكنت على أقساط/فواتير هذا العميل من شاشة التحصيلات،
 // فتفضل التحصيلات موجودة كرصيد دائن، ويقدر المستخدم يرجع لشاشة التحصيلات ويعيد السداد من جديد
@@ -36397,17 +36480,34 @@ async function settlementUnallocCustomer(customer){
   const cust = String(customer||"").trim();
   const list = settlementAllocatedEntries(cust);
   if(!list.length){ toast("لا توجد تخصيصات لفكها","warn"); return; }
-  const sum = list.reduce((t,e)=>t+(e.allocations||[]).reduce((x,a)=>x+(+a.amount||0),0),0);
+  const oldSum = list.reduce((t,e)=>t+(e.allocations||[]).reduce((x,a)=>x+(+a.amount||0),0),0);
+  const salesSum = list.reduce((t,e)=>t+settlementIgAllocated(e),0);   /* gz79: تسكينات وحدة المبيعات */
+  const sum = oldSum + salesSum;
   if(!(await askConfirm(`فك تسكين كل تحصيلات العميل "${customer}"؟
-عدد التحصيلات: ${list.length} — إجمالي المسدد على الأقساط: ${fmt(sum)}
-سيتم فك كل التسديدات في شاشة التحصيلات، وتظل المبالغ كرصيد دائن للعميل، وتقدر تعيد السداد من التحصيلات أو من هنا.`))) return;
+عدد التحصيلات: ${list.length} — إجمالي المسدد على الأقساط: ${fmt(sum)}${salesSum>0.009?` (منهم ${fmt(salesSum)} تسكين وحدة مبيعات)`:""}
+سيتم فك كل التسديدات، وتظل المبالغ كرصيد دائن للعميل، وتقدر تعيد السداد من التحصيلات أو من هنا.`))) return;
+  /* gz79: تسكينات وحدة المبيعات بتتحذف من السيرفر الأول. لو فشلت الحذف، ما بنلمسش أي حاجة محليًا
+     (مافيش فك جزئي)، وما بنقولش «تم». التحصيلات اللي عليها توزيع قديم بس مش محتاجة سيرفر. */
+  const _recIds = list.filter(e=>settlementIgAllocated(e)>0.009).map(e=>String(e.id));
+  if(_recIds.length){
+    let salesDelErr="";
+    try{
+      const dr = await sb.from("sales_receipt_allocations").delete().in("receipt_id", _recIds);
+      if(dr && dr.error) salesDelErr = String(dr.error.message||dr.error);
+    }catch(e){ salesDelErr = String((e&&e.message)||e); }
+    if(salesDelErr){
+      toast(`لم يتم فك التسكين — حذف تسكينات وحدة المبيعات فشل: ${salesDelErr}`,"err");
+      return;
+    }
+    try{ if(Array.isArray(window.igSalesAllocations)) window.igSalesAllocations = window.igSalesAllocations.filter(a=>_recIds.indexOf(String(a.receipt_id))<0); }catch(_){ }
+  }
   list.forEach(e=>{
     e.allocations = [];
     // نوع السداد (تنازلي/مساعدة) كان بيخلي شاشة التحصيلات تعرض معاينة توزيع بنفس المبالغ حتى بعد الفك،
     // فنرجّعه "مبلغ دائن بدون توزيع" لتظهر التفاصيل فاضية، وتختار نوع السداد من جديد عند إعادة السداد
     if(e.allocationType==="invoice_deduction"||e.allocationType==="invoice_assistance") e.allocationType="credit_amount";
   });
-  try{ audit("tx_unallocate", `فك تسكين ${list.length} تحصيل للعميل "${customer}" بإجمالي ${fmt(sum)}`); }catch(e){}
+  try{ audit("tx_unallocate", `فك تسكين ${list.length} تحصيل للعميل "${customer}" بإجمالي ${fmt(sum)}`+(salesSum>0.009?` — منها ${fmt(salesSum)} تسكين وحدة مبيعات`:"")); }catch(e){}
   saveState(); renderSettlement();
   toast(`تم فك تسكين ${list.length} تحصيل (${fmt(sum)}) للعميل "${customer}" — يمكنك إعادة السداد من التحصيلات`,"ok");
 }
@@ -36485,7 +36585,7 @@ function renderSupplierSettlement(){
       <td><div class="td-actions">
         ${canTab("supplierSettlement","auto")?`<button onclick="ssRunAutoFor('${n}')" title="تسكين آلي لهذا المورد">⚡</button>`:""}
         ${canTab("supplierSettlement","assistance")?`<button onclick="ssRunAssistanceFor('${n}')" title="تسكين مساعدة لهذا المورد">✍️</button>`:""}
-        ${canTab("supplierSettlement","unallocate")?`<button class="del" ${canUn?"":"disabled style=\"opacity:.4\""} onclick="ssUnalloc('${n}')" title="فك كل تسكينات هذا المورد">🔓 فك تسكين</button>`:""}
+        ${canTab("supplierSettlement","unallocate")?`<button class="del" onclick="ssUnalloc('${n}')" title="فك كل تسكينات هذا المورد">🔓 فك تسكين</button>`:""}
       </div></td></tr>`;
   }).join("");
   const foot=`<tr><td></td><td><strong>الإجمالي (${rows.length})</strong></td><td class="num"><strong>${fmt(T.cred)}</strong></td><td></td><td class="num"><strong>${fmt(T.inv)}</strong></td><td class="num"><strong>${fmt(T.paid)}</strong></td><td class="num"><strong>${fmt(T.rem)}</strong></td><td class="num" style="color:var(--gold)"><strong>${fmt(T.set)}</strong></td><td></td></tr>`;
@@ -37570,13 +37670,18 @@ async function igHtmlToVectorPdf(win,JS){
 /* تسليم PDF نصي من HTML: مشاركة (ملف) أو تحميل مباشر */
 async function igVectorPdfDeliver(html,base,title,mode){
   if(base&&typeof base==="object"){ title=title||base.info; base=String(base.filename||"document").replace(/\.pdf$/i,""); }
+  const _key=igShareKeyOf("igvecpdf",base+"|"+String(html||""));
+  if(mode==="share"){
+    const _ready=igShareTake(_key);
+    if(_ready){ await igShareFiles(_ready,{title:title||base, fileName:base+".pdf", okMsg:false}); return; }  /* نفس دوسة المستخدم */
+  }
   try{
     toast("جاري تجهيز ملف PDF…","ok");
     const pdf=await igHtmlStringToVectorPdf(html);
     const file=new File([pdf.output("blob")],base+".pdf",{type:"application/pdf"});
-    if(mode==="share"&&navigator.canShare&&navigator.canShare({files:[file]})){ await navigator.share({files:[file],title:title||base}); return; }
+    if(mode==="share"){ igSharePut(_key,[file]); await igShareFiles([file],{title:title||base, fileName:file.name, okMsg:false}); return; }
     pdf.save(file.name);
-    toast(mode==="share"?"المشاركة المباشرة غير متاحة في المتصفح ده — تم تحميل ملف PDF لتشاركه يدويًا":"تم تحميل ملف PDF","ok");
+    toast("تم تحميل ملف PDF","ok");
   }catch(e){ if(e&&e.name==="AbortError") return; console.error(e); toast("تعذّر تجهيز ملف PDF: "+((e&&e.message)||e),"err"); }
 }
 async function igHtmlStringToVectorPdf(html){
@@ -37614,35 +37719,27 @@ async function igPaperVectorPdf(paper){
 
 /* gz68: مشاركة PDF جاهز عبر قائمة مشاركة الموبايل (Web Share API L2) — نفس ورقة الطباعة بنص حقيقي.
    target = عنصر الورقة أو HTML نصها. لو الجهاز مش بيدعم مشاركة الملفات: تحميل الملف + رسالة توضيح. */
-async function igSharePdfFile(target, fileBase, title, text){
+function igSharePdfFileKey(target, fileBase){
   const name = igShareNameClean(fileBase || "document").replace(/\s+/g, "-") + ".pdf";
-  try{
-    const inner = (typeof target === "string") ? target : (target ? target.outerHTML : "");
-    if(!inner) throw new Error("لم يتم العثور على ورقة المستند");
-    toast("جاري تجهيز ملف PDF للمشاركة…", "ok");
-    const styles = Array.prototype.map.call(document.querySelectorAll("style"), function(x){ return x.textContent || ""; }).join("\n");
-    const html = '<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>' + escapeHtml(title || "") + '</title><style>' + styles + '</style></head><body data-pdf-flow="1" data-cell-wrap="1">' + inner + '</body></html>';
-    let blob = null;
-    try{ const pdf = await igHtmlStringToVectorPdf(html); blob = pdf.output("blob"); }catch(e){ console.warn("gz68: vector share failed", e); }
-    if(!blob){ await igSharePdfFromHtml(html, name.replace(/\.pdf$/i, ""), title); return true; }
-    const file = new File([blob], name, {type:"application/pdf"});
-    if(navigator.share && navigator.canShare && navigator.canShare({files:[file]})){
-      await navigator.share({files:[file], title:(title || name), text:(text || title || name)});
-      return true;
-    }
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob); a.download = name;
-    document.body.appendChild(a); a.click();
-    setTimeout(function(){ try{ URL.revokeObjectURL(a.href); }catch(e){} a.remove(); }, 4000);
-    toast("المشاركة المباشرة غير متاحة في المتصفح ده — تم تحميل ملف PDF لتشاركه يدويًا", "ok");
-    return false;
-  }catch(e){
-    if(e && e.name === "AbortError") return false;
-    console.error(e);
-    toast("تعذّر تجهيز ملف المشاركة: " + ((e && e.message) || e), "err");
-    return false;
-  }
+  const inner = (typeof target === "string") ? target : (target ? target.outerHTML : "");
+  return { key: igShareKeyOf("igsharepdf", name + "|" + inner), name: name, inner: inner };
 }
+/* gz80: بناء ملف المشاركة لوحده — بيستخدمه الزرار والتحضير المسبق (نفس الملف بالظبط) */
+async function igSharePdfFileBuild(inner, name, title, quiet){
+  if(!inner) throw new Error("لم يتم العثور على ورقة المستند");
+  if(!quiet){ try{ toast("جاري تجهيز ملف PDF للمشاركة…", "ok"); }catch(e){} }
+  const styles = Array.prototype.map.call(document.querySelectorAll("style"), function(x){ return x.textContent || ""; }).join("\n");
+  const html = '<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>' + escapeHtml(title || "") + '</title><style>' + styles + '</style></head><body data-pdf-flow="1" data-cell-wrap="1">' + inner + '</body></html>';
+  let blob = null;
+  try{ const pdf = await igHtmlStringToVectorPdf(html); blob = pdf.output("blob"); }catch(e){ console.warn("gz68: vector share failed", e); }
+  if(!blob){
+    if(quiet) throw new Error("تعذّر تجهيز PDF النصي");
+    await igSharePdfFromHtml(html, String(name).replace(/\.pdf$/i, ""), title);
+    return null;
+  }
+  return new File([blob], name, {type:"application/pdf"});
+}
+
 /* اسم ملف المشاركة: النوع + الرقم + اسم العميل/المورد */
 function igShareDocName(kind, no, who){
   const n = String(no || "").trim(), w = String(who || "").trim();
@@ -37653,31 +37750,19 @@ function igShareDocName(kind, no, who){
 /* gz68: مشاركة PDF جاهز عبر قائمة مشاركة الموبايل (Web Share API L2) — نفس ورقة الطباعة بنص حقيقي.
    target = عنصر الورقة أو HTML نصها. لو الجهاز مش بيدعم مشاركة الملفات: تحميل الملف + رسالة توضيح. */
 async function igSharePdfFile(target, fileBase, title, text){
-  const name = igShareNameClean(fileBase || "document").replace(/\s+/g, "-") + ".pdf";
+  const meta = igSharePdfFileKey(target, fileBase);
+  const opts = {title:(title || meta.name), text:(text || title || meta.name), fileName:meta.name, okMsg:false};
+  const ready = igShareTake(meta.key);
+  if(ready){ return await igShareFiles(ready, opts); }   /* الملف متجهّز مسبقًا: نفس دوسة المستخدم */
   try{
-    const inner = (typeof target === "string") ? target : (target ? target.outerHTML : "");
-    if(!inner) throw new Error("لم يتم العثور على ورقة المستند");
-    toast("جاري تجهيز ملف PDF للمشاركة…", "ok");
-    const styles = Array.prototype.map.call(document.querySelectorAll("style"), function(x){ return x.textContent || ""; }).join("\n");
-    const html = '<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>' + escapeHtml(title || "") + '</title><style>' + styles + '</style></head><body data-pdf-flow="1" data-cell-wrap="1">' + inner + '</body></html>';
-    let blob = null;
-    try{ const pdf = await igHtmlStringToVectorPdf(html); blob = pdf.output("blob"); }catch(e){ console.warn("gz68: vector share failed", e); }
-    if(!blob){ await igSharePdfFromHtml(html, name.replace(/\.pdf$/i, ""), title); return true; }
-    const file = new File([blob], name, {type:"application/pdf"});
-    if(navigator.share && navigator.canShare && navigator.canShare({files:[file]})){
-      await navigator.share({files:[file], title:(title || name), text:(text || title || name)});
-      return true;
-    }
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob); a.download = name;
-    document.body.appendChild(a); a.click();
-    setTimeout(function(){ try{ URL.revokeObjectURL(a.href); }catch(e){} a.remove(); }, 4000);
-    toast("المشاركة المباشرة غير متاحة في المتصفح ده — تم تحميل ملف PDF لتشاركه يدويًا", "ok");
-    return false;
+    const file = await igSharePdfFileBuild(meta.inner, meta.name, title);
+    if(!file) return false;
+    igSharePut(meta.key, [file]);
+    return await igShareFiles([file], opts);
   }catch(e){
     if(e && e.name === "AbortError") return false;
     console.error(e);
-    toast("تعذّر تجهيز ملف المشاركة: " + ((e && e.message) || e), "err");
+    try{ toast("تعذّر تجهيز ملف المشاركة: " + ((e && e.message) || e), "err"); }catch(x){}
     return false;
   }
 }
@@ -44347,6 +44432,117 @@ const clientFiltered=[...clients].filter(([n])=>matches(n));const vendorFiltered
   .ms-dd .ms-panel .ms-head .btn{min-height:40px}
 }
 </style>
+<style id="gz77-adv-table-fix">
+/* gz77: ضبط عرض أعمدة جدول السلف — عمود الإجراءات كان بيقص النص */
+html body #content .hr-adv-tbl thead th:nth-child(1):not(#_):not(#__){width:12%!important}
+html body #content .hr-adv-tbl thead th:nth-child(2):not(#_):not(#__){width:8%!important}
+html body #content .hr-adv-tbl thead th:nth-child(3):not(#_):not(#__){width:7%!important}
+html body #content .hr-adv-tbl thead th:nth-child(4):not(#_):not(#__){width:9%!important}
+html body #content .hr-adv-tbl thead th:nth-child(5):not(#_):not(#__){width:6%!important}
+html body #content .hr-adv-tbl thead th:nth-child(6):not(#_):not(#__){width:6%!important}
+html body #content .hr-adv-tbl thead th:nth-child(7):not(#_):not(#__){width:5%!important}
+html body #content .hr-adv-tbl thead th:nth-child(8):not(#_):not(#__){width:6%!important}
+html body #content .hr-adv-tbl thead th:nth-child(9):not(#_):not(#__){width:6%!important}
+html body #content .hr-adv-tbl thead th:nth-child(10):not(#_):not(#__){width:6%!important}
+html body #content .hr-adv-tbl thead th:nth-child(11):not(#_):not(#__){width:7%!important}
+html body #content .hr-adv-tbl thead th:nth-child(12):not(#_):not(#__){width:10%!important}
+html body #content .hr-adv-tbl thead th:nth-child(13):not(#_):not(#__){width:12%!important}
+html body #content .hr-adv-tbl td.c-act:not(#_):not(#__) .btn{white-space:nowrap!important;font-size:10.5px!important;padding:0 4px!important;overflow:hidden;text-overflow:ellipsis}
+html body #content .hr-adv-tbl thead th:not(#_):not(#__){white-space:normal!important;vertical-align:middle!important}
+</style>
+<style id="gz77-mobile-fixes">
+/* gz77: أزرار عارض المستند (طباعة / PDF / مشاركة / إغلاق) في صف واحد حتى على الموبايل */
+#igViewer .igv-bar{flex-wrap:wrap!important;gap:6px!important;padding-inline:4px!important}
+#igViewer .igv-bar .igv-title{flex:0 0 100%!important}
+#igViewer .igv-bar .btn{flex:1 1 0!important;width:auto!important;min-width:0!important;max-width:none!important;margin:0!important;padding:0 4px!important;min-height:40px!important;height:40px!important;font-size:12.5px!important;white-space:nowrap!important;display:inline-flex!important;align-items:center;justify-content:center;gap:3px}
+/* gz77: أمر بيع جديد على الموبايل — العميل + المورد في سطر، والمخزن + مندوب المبيعات في سطر */
+@media(max-width:700px){
+  html body.page-saleOrder .so-grid .fld:has(#soCustomer):not(#_):not(#__),
+  html body.page-saleOrder .so-grid .fld:has(#soSupplier):not(#_):not(#__),
+  html body.page-saleOrder .so-grid .fld:has(#soWarehouse):not(#_):not(#__){grid-column:auto!important}
+  html body.page-saleOrder .so-grid .fld:has(#soCustomer) .inp,html body.page-saleOrder .so-grid .fld:has(#soSupplier) .inp,html body.page-saleOrder .so-grid .fld:has(#soWarehouse) .inp,html body.page-saleOrder .so-grid .fld:has(#soSalesRep) .inp{font-size:14px!important;padding-inline:8px!important;text-overflow:ellipsis}
+  html body.page-saleOrder .so-grid .fld:has(#soCustomer) label,html body.page-saleOrder .so-grid .fld:has(#soSupplier) label,html body.page-saleOrder .so-grid .fld:has(#soWarehouse) label,html body.page-saleOrder .so-grid .fld:has(#soSalesRep) label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+}
+/* gz77: موبايل — «زيادة كمية التسليم» + اعتماد مبيعات + اعتماد حسابات في سطر واحد (شبكة 6 أعمدة: العادي عمودين من 6، والثلاثة 2 من 6) */
+@media screen and (max-width:640px){
+  html body.page-saleOrder #content .so-grid.so-2rows:not(#_):not(#__){grid-template-columns:repeat(6,minmax(0,1fr))!important}
+  html body.page-saleOrder #content .so-grid.so-2rows:not(#_):not(#__)>*{grid-column:span 3!important}
+  html body.page-saleOrder #content .so-grid.so-2rows:not(#_):not(#__)>.so-notes-fld,
+  html body.page-saleOrder #content .so-grid.so-2rows:not(#_):not(#__)>.fld:has(#soAttention),
+  html body.page-saleOrder #content .so-grid.so-2rows:not(#_):not(#__)>.fld[style*="grid-column"]{grid-column:1/-1!important}
+  html body.page-saleOrder #content .so-grid.so-2rows:not(#_):not(#__)>.so-ap-stack{display:contents!important}
+  html body.page-saleOrder #content .so-grid.so-2rows:not(#_):not(#__)>.so-ap-stack>.fld,
+  html body.page-saleOrder #content .so-grid.so-2rows:not(#_):not(#__)>.so-flag-fld:not(.so-notes-fld){grid-column:span 2!important;align-self:end;min-width:0}
+  html body.page-saleOrder #content .so-grid.so-2rows .so-flag-fld .so-switch{padding:0 6px!important;gap:5px!important;font-size:11px!important}
+  html body.page-saleOrder #content .so-grid.so-2rows .so-flag-fld .so-switch span:not(.so-switch-track){white-space:normal!important;line-height:1.15;min-width:0;overflow:visible!important;text-overflow:clip!important;font-size:10px}
+  html body.page-saleOrder #content .so-grid.so-2rows .so-flag-fld .so-switch{height:auto!important;min-height:36px;padding-block:3px!important}
+  html body.page-saleOrder #content .so-grid.so-2rows .so-ap-stack .so-switch.so-ap-chk{height:auto!important;min-height:36px;border:1px solid #cfdbe9;border-radius:8px;background:#fff;padding:3px 6px;gap:4px;font-size:11px;width:100%}
+  /* ترتيب الصف: العلم + الاعتمادين قبل الملاحظات */
+  html body.page-saleOrder #content .so-grid.so-2rows:not(#_):not(#__)>.so-flag-fld:not(.so-notes-fld){order:10}
+  html body.page-saleOrder #content .so-grid.so-2rows:not(#_):not(#__)>.so-ap-stack>.fld{order:11}
+  html body.page-saleOrder #content .so-grid.so-2rows:not(#_):not(#__)>.so-notes-fld{order:20}
+  html body.page-saleOrder #content .so-grid.so-2rows:not(#_):not(#__)>.fld[style*="grid-column"]:not(.so-notes-fld){order:30}
+}
+
+/* gz77: سطور أصناف أمر البيع — زرار «إضافة صنف» في آخر الجدول + تنسيق الموبايل: (التصنيف + النوع) / (الصنف + الوحدة + الكمية) */
+#soItemsWrap .so-add-bottom{margin:10px 0 2px;display:flex}
+#soItemsWrap .so-add-bottom .btn{min-height:40px;padding:0 18px;font-weight:800;background:linear-gradient(180deg,#f2c94c,#d6a21a);color:#2b1d00;border:1px solid #b88a0e;border-radius:10px}
+@media screen and (max-width:700px){
+  html body.page-saleOrder #content #soItemsWrap .so-add-bottom{display:block}
+  html body.page-saleOrder #content #soItemsWrap .so-add-bottom .btn{width:100%!important;min-height:44px!important;font-size:14px!important}
+  html body.page-saleOrder #content #soItemsWrap .so-item-row:not(.so-tot-row):not(#_):not(#__){display:grid!important;grid-template-columns:repeat(12,minmax(0,1fr))!important;gap:8px!important;padding:12px 10px 10px!important;align-items:end!important;min-width:0!important}
+  html body.page-saleOrder #content #soItemsWrap .so-item-row:not(.so-tot-row):not(#_):not(#__)>*{grid-column:1/-1!important;min-width:0!important;margin:0!important}
+  html body.page-saleOrder #content #soItemsWrap .so-item-row:not(.so-tot-row):not(#_):not(#__)>.srn{position:static!important;order:1;grid-column:span 8!important;justify-self:start;align-self:center}
+  html body.page-saleOrder #content #soItemsWrap .so-item-row:not(.so-tot-row):not(#_):not(#__)>.so-note-btn{order:2;grid-column:span 2!important;width:100%!important;height:36px!important;min-height:36px!important;justify-self:stretch!important}
+  html body.page-saleOrder #content #soItemsWrap .so-item-row:not(.so-tot-row):not(#_):not(#__)>.so-trash-btn{order:3;grid-column:span 2!important;width:100%!important;height:36px!important;min-height:36px!important;justify-self:stretch!important}
+  html body.page-saleOrder #content #soItemsWrap .so-item-row:not(.so-tot-row):not(#_):not(#__)>.mini.grp{order:4;grid-column:span 6!important}
+  html body.page-saleOrder #content #soItemsWrap .so-item-row:not(.so-tot-row):not(#_):not(#__)>.mini.type{order:5;grid-column:span 6!important}
+  html body.page-saleOrder #content #soItemsWrap .so-item-row:not(.so-tot-row):not(#_):not(#__)>.mini.itm{order:6;grid-column:span 5!important}
+  html body.page-saleOrder #content #soItemsWrap .so-item-row:not(.so-tot-row):not(#_):not(#__)>.mini.unit{order:7;grid-column:span 3!important}
+  html body.page-saleOrder #content #soItemsWrap .so-item-row:not(.so-tot-row):not(#_):not(#__)>.mini.qty{order:8;grid-column:span 4!important}
+  html body.page-saleOrder #content #soItemsWrap .so-item-row:not(.so-tot-row):not(#_):not(#__)>.mini.spec{order:9}
+  html body.page-saleOrder #content #soItemsWrap .so-item-row:not(.so-tot-row):not(#_):not(#__)>.pr-price{order:10;grid-column:span 6!important}
+  html body.page-saleOrder #content #soItemsWrap .so-item-row:not(.so-tot-row):not(#_):not(#__)>.pr-dinp{order:11;grid-column:span 6!important}
+  html body.page-saleOrder #content #soItemsWrap .so-item-row:not(.so-tot-row):not(#_):not(#__)>.pr-sub{order:12;grid-column:span 4!important}
+  html body.page-saleOrder #content #soItemsWrap .so-item-row:not(.so-tot-row):not(#_):not(#__)>.pr-tax{order:13;grid-column:span 4!important}
+  html body.page-saleOrder #content #soItemsWrap .so-item-row:not(.so-tot-row):not(#_):not(#__)>.pr-tot{order:14;grid-column:span 4!important}
+  html body.page-saleOrder #content #soItemsWrap .so-item-row:not(.so-tot-row):not(#_):not(#__)>.so-stk{order:20}
+  html body.page-saleOrder #content #soItemsWrap .so-item-row:not(.so-tot-row) .mini label{font-size:10.5px!important;font-weight:800!important;color:#4b5b75;margin:0 2px 3px!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:0!important;line-height:1.3}
+  html body.page-saleOrder #content #soItemsWrap .so-item-row:not(.so-tot-row) .mini .uom-hint{display:none}
+  html body.page-saleOrder #content #soItemsWrap .so-item-row:not(.so-tot-row) .mini .inp{min-height:42px!important;padding:4px 7px!important;font-size:14px!important;font-weight:700;text-overflow:ellipsis}
+  html body.page-saleOrder #content #soItemsWrap .so-item-row:not(.so-tot-row) .mini.qty .inp{text-align:center}
+}
+@media screen and (max-width:700px){
+  html body.page-saleOrder #content #soItemsWrap .so-item-row:not(.so-tot-row):not(#_):not(#__)>.so-trash-btn,
+  html body.page-saleOrder #content #soItemsWrap .so-item-row:not(.so-tot-row):not(#_):not(#__)>.so-note-btn{position:static!important;inset:auto!important;transform:none!important;align-self:center!important;display:inline-flex!important;align-items:center;justify-content:center}
+  html body.page-saleOrder #content #soItemsWrap .so-tot-row:not(#_):not(#__)>.mini.so-pr-cell.pr-price{display:none!important}
+  /* الإجماليات: كارت واحد — عنوان + خصم الفاتورة في سطر، وتحتها الأرقام كلها في سطر واحد */
+  html body.page-saleOrder #content #soItemsWrap .so-tot-row:not(#_):not(#__){display:flex!important;flex-wrap:wrap!important;gap:6px!important;align-items:stretch!important;padding:10px!important;margin:8px 0 0!important;min-width:0!important;width:100%;border:1px solid #efd58c!important;border-inline-start:4px solid #d4a017!important;border-radius:12px!important;background:#fff7df!important}
+  html body.page-saleOrder #content #soItemsWrap .so-tot-row:not(#_):not(#__)>.so-tot-empty,
+  html body.page-saleOrder #content #soItemsWrap .so-tot-row:not(#_):not(#__)>.pr-price{display:none!important}
+  html body.page-saleOrder #content #soItemsWrap .so-tot-row:not(#_):not(#__)>.so-tot-lblcell{flex:0 0 100%!important;display:flex!important;align-items:center!important;justify-content:space-between!important;gap:8px!important;flex-wrap:nowrap!important;overflow:visible!important}
+  html body.page-saleOrder #content #soItemsWrap .so-tot-row .so-tot-lbl{font-size:13px!important;font-weight:900!important;color:#7a4f00!important}
+  html body.page-saleOrder #content #soItemsWrap .so-tot-row .so-inv-disc-wrap{display:flex!important;align-items:center;gap:5px;min-width:0}
+  html body.page-saleOrder #content #soItemsWrap .so-tot-row .so-inv-disc-wrap label{font-size:10.5px!important;font-weight:800;color:#4b5b75;white-space:nowrap;margin:0!important}
+  html body.page-saleOrder #content #soItemsWrap .so-tot-row .so-inv-disc-wrap input{width:64px!important;min-height:34px!important;padding:2px 6px!important;font-size:13px!important;text-align:center}
+  html body.page-saleOrder #content #soItemsWrap .so-tot-row .so-inv-disc-wrap select{width:86px!important;min-height:34px!important;padding:2px 4px!important;font-size:12px!important}
+  html body.page-saleOrder #content #soItemsWrap .so-tot-row:not(#_):not(#__)>.mini{flex:1 1 0!important;min-width:0!important;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;gap:2px;padding:6px 3px!important;margin:0!important;background:#fff;border:1px solid #efd58c;border-radius:9px;min-height:50px!important}
+  html body.page-saleOrder #content #soItemsWrap .so-tot-row:not(#_):not(#__)>.mini::before{font-size:9.5px;font-weight:800;color:#6b7280;white-space:nowrap;line-height:1.2}
+  html body.page-saleOrder #content #soItemsWrap .so-tot-row>.mini.qty::before{content:"الكمية"}
+  html body.page-saleOrder #content #soItemsWrap .so-tot-row>.mini.pr-dinp::before{content:"الخصم"}
+  html body.page-saleOrder #content #soItemsWrap .so-tot-row>.mini.pr-sub::before{content:"قبل الضريبة"}
+  html body.page-saleOrder #content #soItemsWrap .so-tot-row>.mini.pr-tax::before{content:"الضريبة"}
+  html body.page-saleOrder #content #soItemsWrap .so-tot-row>.mini.pr-tot::before{content:"الإجمالي"}
+  html body.page-saleOrder #content #soItemsWrap .so-tot-row>.mini.pr-tot{background:#0f2a52;border-color:#0f2a52}
+  html body.page-saleOrder #content #soItemsWrap .so-tot-row>.mini.pr-tot::before{color:#f5c453}
+  html body.page-saleOrder #content #soItemsWrap .so-tot-row>.mini.pr-tot b{color:#f5c453!important}
+  html body.page-saleOrder #content #soItemsWrap .so-tot-row .mini b{font-size:13.5px!important;font-weight:900!important;direction:ltr;white-space:nowrap}
+  /* خصم الصنف على مستوى السطر: الرقم + النوع بعرض الخانة كلها */
+  html body.page-saleOrder #content #soItemsWrap .so-item-row .so-dinp{display:flex!important;gap:6px;width:100%}
+  html body.page-saleOrder #content #soItemsWrap .so-item-row .so-dinp input{flex:1 1 0!important;min-width:0!important;width:auto!important}
+  html body.page-saleOrder #content #soItemsWrap .so-item-row .so-dinp select{flex:0 0 64px!important;width:64px!important}
+}
+</style>
 </body>
 </html>
 <script>document.addEventListener('click',function(e){if(!e.target.closest('.gl-e-picker'))document.querySelectorAll('.gl-e-results').forEach(x=>{x.style.display='none';const q=x.parentElement.querySelector('.gl-e-search');if(q)q.hidden=true;});});</script>
@@ -47909,8 +48105,8 @@ async function cgxVwBlob(){
 function deliver(blob,name){ const u=URL.createObjectURL(blob), a=document.createElement("a"); a.href=u; a.download=name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(u),60000); }
 function shareBlob(blob,name){
   const f=new File([blob],name,{type:blob.type});
-  if(navigator.canShare&&navigator.canShare({files:[f]})) return navigator.share({files:[f],title:name});
-  deliver(blob,name); return Promise.resolve();
+  /* gz80: نفس دوسة المستخدم + fallback تنزيل */
+  return igShareFiles([f],{title:name, fileName:name, okMsg:false});
 }
 const safe=s=>String(s||"").replace(/[\\\/:*?"<>|\u0000-\u001f]/g,"").trim();
 const fnameLatin=(a,ext)=>"Custody-"+(safe(a&&a.code)||"Account")+"-"+todayStr()+"."+ext;
@@ -60712,12 +60908,11 @@ function hrAdvStatementHTML(){
 function hrAdvStmtPrint(){ try{ igPreviewPdf(hrAdvStatementHTML(),"hr-advance-statement","كشف حساب السلفة"); }catch(e){ toast("تعذر تجهيز الطباعة: "+((e&&e.message)||e),true); } }
 async function hrAdvStmtShare(){
   const rows=hrAdvStmtRows(); if(!rows.length){ toast("مفيش حركة للمشاركة",true); return; }
-  try{
-    const pdf=await igHtmlStringToVectorPdf(hrAdvStatementHTML());
-    const file=new File([pdf.output("blob")],"كشف-حساب-السلفة.pdf",{type:"application/pdf"});
-    if(navigator.canShare&&navigator.canShare({files:[file]})){ await navigator.share({files:[file],title:"كشف حساب السلفة"}); return; }
-    pdf.save("كشف-حساب-السلفة.pdf"); toast("المشاركة المباشرة غير متاحة — تم تحميل الملف","ok");
-  }catch(e){ toast("تعذر تجهيز المشاركة: "+((e&&e.message)||e),true); }
+  const html=hrAdvStatementHTML();
+  const key=igShareKeyOf("advstmt",html);
+  const build=async()=>{ const pdf=await igHtmlStringToVectorPdf(html); return new File([pdf.output("blob")],"كشف-حساب-السلفة.pdf",{type:"application/pdf"}); };
+  await igShareAfterBuild(key,build,{title:"كشف حساب السلفة", fileName:"كشف-حساب-السلفة.pdf", okMsg:false,
+    onError:(e)=>toast("تعذر تجهيز المشاركة: "+((e&&e.message)||e),true)});
 }
 function hrAdvReportHTML(){
   const f=hrAdvReportFilters, rows=hrAdvReportRows(), cur=(state.settings.currency||"ج.م");
@@ -60756,12 +60951,11 @@ function hrAdvReportPrint(){ try{ igPreviewPdf(hrAdvReportHTML(),"hr-advances-st
 async function hrAdvReportShare(){
   const rows=hrAdvReportRows();
   if(!rows.length){ toast("لا توجد سلف للمشاركة",true); return; }
-  try{
-    const pdf=await igHtmlStringToVectorPdf(hrAdvReportHTML());
-    const file=new File([pdf.output("blob")],"بيان-السلف.pdf",{type:"application/pdf"});
-    if(navigator.canShare&&navigator.canShare({files:[file]})){ await navigator.share({files:[file],title:"بيان السلف"}); return; }
-    pdf.save("بيان-السلف.pdf"); toast("المشاركة المباشرة غير متاحة — تم تحميل الملف","ok");
-  }catch(e){ toast("تعذر تجهيز المشاركة: "+((e&&e.message)||e),true); }
+  const html=hrAdvReportHTML();
+  const key=igShareKeyOf("advrep",html);
+  const build=async()=>{ const pdf=await igHtmlStringToVectorPdf(html); return new File([pdf.output("blob")],"بيان-السلف.pdf",{type:"application/pdf"}); };
+  await igShareAfterBuild(key,build,{title:"بيان السلف", fileName:"بيان-السلف.pdf", okMsg:false,
+    onError:(e)=>toast("تعذر تجهيز المشاركة: "+((e&&e.message)||e),true)});
 }
 function saAdvItems(){
   const u=curU(); if(!u) return [];
@@ -84300,3 +84494,176 @@ html body #content .tx-page .tx-bar:not(#_):not(#__){min-height:44px}
   }
 })();
 </script>
+
+<style id="gz78-mob-css">
+.sol-flt-x-m{display:none}
+/* gz78: موبايل — أوامر البيع مضغوطة لأعلى + الهيدر العلوي بيملى السطر. كله جوه ميديا كويري، فالكمبيوتر ما بيتأثرش. */
+@media(max-width:700px){
+  /* ===== الهيدر العلوي: يملأ السطر + أيقونات أكبر ===== */
+  html body #app main .topbar:not(#_):not(#__):not(#___):not(#____){min-height:56px!important;height:auto!important;padding:6px 8px!important;gap:7px!important;flex-wrap:nowrap!important;align-items:center!important}
+  html body #app main .topbar:not(#_):not(#__) .sidebar-toggle:not(#_):not(#__),
+  html body #app main .topbar:not(#_):not(#__) .tb-back:not(#_):not(#__){width:42px!important;height:42px!important;min-width:42px!important;min-height:42px!important;font-size:22px!important;line-height:1!important;padding:0!important;border-radius:12px!important;display:inline-flex!important;align-items:center!important;justify-content:center!important}
+  html body #app main .topbar:not(#_):not(#__) #pageTitle:not(#_):not(#__){flex:1 1 0!important;min-width:0!important;font-size:17px!important;font-weight:900!important;line-height:1.25!important;margin:0!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important}
+  html body #app main .topbar:not(#_):not(#__) .spacer{display:none!important}
+  html body #app main .topbar:not(#_):not(#__) .tb-new:not(#_):not(#__){width:42px!important;height:42px!important;min-width:42px!important;min-height:42px!important;padding:0!important;border-radius:12px!important;display:inline-flex!important;align-items:center!important;justify-content:center!important}
+  html body #app main .topbar:not(#_):not(#__) .tb-new b{font-size:25px!important;line-height:1!important;margin:0!important}
+  html body #app main .topbar:not(#_):not(#__) .tb-new span{display:none!important}
+  html body #app main .topbar:not(#_):not(#__) .tb-cust:not(#_):not(#__){height:42px!important;min-height:42px!important;padding:0 10px!important;border-radius:12px!important;font-size:14px!important}
+  html body #app main .topbar:not(#_):not(#__) .tb-cust .tb-cust-ic svg{width:19px!important;height:19px!important}
+  html body #app main .topbar:not(#_):not(#__) .user:not(#_):not(#__){display:flex!important;align-items:center!important;gap:5px!important;flex-wrap:nowrap!important;min-width:0!important}
+  html body #app main .topbar:not(#_):not(#__) .tb-theme:not(#_):not(#__){width:40px!important;height:40px!important;min-width:40px!important;min-height:40px!important;font-size:19px!important;margin:0!important;padding:0!important}
+  html body #app main .topbar:not(#_):not(#__) .tb-user-btn:not(#_):not(#__){height:42px!important;min-height:42px!important;padding:0 8px!important;gap:6px!important;border-radius:12px!important;max-width:100%!important}
+  html body #app main .topbar:not(#_):not(#__) .tb-av:not(#_):not(#__){width:34px!important;height:34px!important;font-size:15px!important}
+  html body #app main .topbar:not(#_):not(#__) .tb-ut b{font-size:13px!important;line-height:1.1!important}
+  html body #app main .topbar:not(#_):not(#__) .tb-ut small{font-size:10.5px!important;line-height:1.1!important}
+  html body #app main .topbar:not(#_):not(#__) .tb-car{font-size:13px!important}
+  html body #app main .topbar:not(#_):not(#__) .ig-co-chip:not(#_):not(#__){height:40px!important;min-height:40px!important;font-size:13px!important;font-weight:800!important;padding:0 12px!important;border-radius:12px!important;max-width:46vw!important;overflow:hidden!important;text-overflow:ellipsis!important;white-space:nowrap!important}
+  html body #app main .topbar:not(#_):not(#__) .ig-sync{height:36px!important;min-height:36px!important;padding:0 10px!important;font-size:11.5px!important}
+  /* ===== كروت الإحصائيات على كل الشاشات: 2 في السطر وشبكة متساوية ===== */
+  html body #content .kpis:not(#_):not(#__):not(#___){grid-template-columns:repeat(2,minmax(0,1fr))!important;grid-auto-flow:row!important;gap:6px!important;align-items:stretch!important}
+  html body #content .kpis>.kpi:not(#_):not(#__):not(#___){min-width:0!important;display:block!important;padding:8px 9px!important;border-radius:11px!important;height:auto!important}
+  html body #content .kpis>.kpi .lbl:not(#_):not(#__){white-space:normal!important;font-size:11px!important;line-height:1.2!important;margin:0 0 2px!important}
+  html body #content .kpis>.kpi .val:not(#_):not(#__){font-size:15px!important;line-height:1.2!important;white-space:normal!important;overflow-wrap:anywhere!important;text-align:right!important}
+  html body #content .kpis>.kpi .sub:not(#_):not(#__){font-size:10px!important;line-height:1.2!important;margin-top:2px!important}
+  html body #content .kpis>.kpi:last-child:nth-child(odd):not(#_):not(#__):not(#___){grid-column:1/-1!important}
+  /* ===== أوامر البيع ===== */
+  html body #content:has(#solBody):not(#_):not(#__){padding-top:6px!important}
+  html body #content:has(#solBody) .tx-page:not(#_):not(#__){padding-top:0!important;margin-top:0!important}
+  /* 1) كروت الإحصائيات في سطر واحد */
+  html body #content:has(#solBody) .kpis.tx-kpis:not(#_):not(#__):not(#___):not(#____){grid-template-columns:repeat(4,minmax(0,1fr))!important;grid-auto-flow:row!important;gap:4px!important;margin:0 0 7px!important;overflow:visible!important}
+  html body #content:has(#solBody) .kpis.tx-kpis .kpi:not(#_):not(#__){grid-column:auto!important;display:block!important;min-width:0!important;min-height:0!important;padding:6px 3px!important;text-align:center!important;border-radius:10px!important;gap:0!important}
+  html body #content:has(#solBody) .kpis.tx-kpis .kpi .lbl:not(#_):not(#__){font-size:9px!important;line-height:1.15!important;margin:0 0 1px!important;white-space:normal!important;overflow:visible!important}
+  html body #content:has(#solBody) .kpis.tx-kpis .kpi .val:not(#_):not(#__){font-size:14px!important;line-height:1.15!important;text-align:center!important;white-space:nowrap!important}
+  html body #content:has(#solBody) .kpis.tx-kpis .kpi::before{display:none!important}
+  /* 2) زر أمر بيع جديد + عدّاد السجل تحت الكروت مباشرة */
+  html body #content:has(#solBody) .tx-bar:not(#_):not(#__){display:flex!important;flex-direction:column!important;gap:0!important;margin:0!important}
+  html body #content:has(#solBody) .tx-bar .tx-actions:not(#_):not(#__){order:-1!important;display:flex!important;align-items:center!important;gap:6px!important;margin:0 0 6px!important;flex:0 0 auto!important;overflow:visible!important;flex-wrap:nowrap!important}
+  html body #content:has(#solBody) .tx-bar .tx-actions .tx-count{flex:0 0 auto!important;font-size:11px!important;padding:8px 9px!important;min-height:0!important;line-height:1}
+  html body #content:has(#solBody) .tx-bar .tx-actions .tx-new{flex:1 1 auto!important;min-width:0!important;min-height:42px!important;height:42px!important;font-size:14px!important;font-weight:900!important;padding:0 10px!important;white-space:nowrap!important}
+  /* 3) البحث سطر لوحده، والفلاتر + X سطر تاني */
+  html body #content:has(#solBody) .sol-flt:not(#_):not(#__){display:flex!important;flex-direction:column!important;align-items:stretch!important;padding:7px!important;margin:0 0 7px!important;overflow:visible!important;background:#fff!important;border:1px solid #e1e7ef!important;border-radius:12px!important}
+  html body #content:has(#solBody) .sol-flt .inp.tx-f-q:not(#_):not(#__){display:block!important;width:100%!important;min-width:0!important;min-height:42px!important;height:42px!important;font-size:13px!important;margin:0 0 6px!important}
+  html body #content:has(#solBody) .sol-flt .sol-flt-row:not(#_):not(#__){display:flex!important;flex:1 1 100%!important;width:100%!important;flex-wrap:nowrap!important;gap:5px!important;align-items:center!important}
+  html body #content:has(#solBody) .sol-flt .sol-flt-row>*:not(#_):not(#__){flex:1 1 0!important;min-width:0!important;width:0!important;height:42px!important;min-height:42px!important;font-size:11.5px!important;padding-inline:4px!important}
+  html body #content:has(#solBody) .sol-flt .sol-flt-row>select.inp:not(#_):not(#__){flex:1.35 1 0!important}
+  html body #content:has(#solBody) .sol-flt input[type=date]::-webkit-calendar-picker-indicator{display:none!important}
+  html body #content:has(#solBody) .sol-flt .ig-dt-hint:not(#_):not(#__){display:none!important}
+  html body #content:has(#solBody) .sol-flt .sol-flt-x:not(#_):not(#__){flex:0 0 42px!important;width:42px!important;min-width:42px!important;padding:0!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;border-radius:11px!important}
+  html body #content:has(#solBody) .sol-flt .sol-flt-x .sol-flt-x-d:not(#_):not(#__){display:none!important}
+  html body #content:has(#solBody) .sol-flt .sol-flt-x .sol-flt-x-m:not(#_):not(#__){display:inline!important;font-size:18px!important;font-weight:900!important;line-height:1!important}
+  /* زرار الأعمدة: شريحة صغيرة بدل شريط بعرض الشاشة */
+  html body #content:has(#solBody) .ig-mob-colbtn:not(#_):not(#__){width:auto!important;min-width:0!important;height:30px!important;min-height:30px!important;font-size:11px!important;font-weight:800!important;padding:0 10px!important;margin:0 0 6px auto!important;border-radius:9px!important}
+  /* عمود التاريخ ما يتكسرش على سطرين */
+  html body #content:has(#solBody) .tbl-wrap table tbody td:nth-child(2):not(#_):not(#__){white-space:nowrap!important;font-size:11.5px!important}
+}
+</style>
+<script id="gz80-share-gesture">
+/* ===== gz80: المشاركة بنفس دوسة المستخدم =====
+   المشكلة: navigator.share لازم يتنادى والمستخدم لسه داس (transient activation ~5 ثواني).
+   أي تجهيز PDF (html2canvas / iframe / fonts) بياخد وقت أطول، فالمتصفح بيرفض بـ
+   "Must be handling a user gesture to perform a share request".
+   الحل: بنجهّز الملف قبل الدوسة (warm) ونخزنه، فالدوسة بتشارك فورًا. ولو الملف مش جاهز،
+   بنجهّزه ونحاول؛ ولو الدوسة بقت مش سارية بننزّل الملف ونقول للمستخدم يضغط تاني (التانية فورية). */
+(function(){
+  var CACHE=new Map(), MAXAGE=20*60*1000;
+  function tnow(){ return Date.now(); }
+  function hash(str){ var h=5381, t=String(str||""); for(var i=0;i<t.length;i++){ h=((h<<5)+h+t.charCodeAt(i))|0; } return (h>>>0).toString(36); }
+  window.igShareHash=hash;
+  window.igShareKeyOf=function(prefix,body){ return prefix+"|"+hash(body)+"|"+String(body||"").length; };
+  function fresh(rec){ return !!(rec && (tnow()-rec.at)<MAXAGE); }
+  window.igSharePrep=function(key,build){
+    if(!key||typeof build!=="function") return;
+    var cur=CACHE.get(key);
+    if(cur && fresh(cur) && (cur.st==="ready"||cur.st==="build")) return;
+    var rec={st:"build",files:null,err:null,at:tnow()};
+    CACHE.set(key,rec);
+    Promise.resolve().then(build).then(function(res){
+      var arr=(Array.isArray(res)?res:[res]).filter(Boolean);
+      if(!arr.length){ rec.st="err"; rec.at=tnow(); return; }
+      rec.files=arr; rec.st="ready"; rec.at=tnow();
+    }).catch(function(e){ rec.st="err"; rec.err=e; rec.at=tnow(); });
+  };
+  window.igSharePut=function(key,files){
+    if(!key) return;
+    var arr=(Array.isArray(files)?files:[files]).filter(Boolean);
+    if(!arr.length) return;
+    CACHE.set(key,{st:"ready",files:arr,err:null,at:tnow()});
+  };
+  window.igShareTake=function(key){
+    var rec=key?CACHE.get(key):null;
+    if(!rec||rec.st!=="ready"||!fresh(rec)) return null;
+    return rec.files;
+  };
+  window.igShareDrop=function(key){ if(key) CACHE.delete(key); };
+  window.igShareDownload=function(files,name){
+    var arr=(Array.isArray(files)?files:[files]).filter(Boolean);
+    arr.forEach(function(f,i){
+      var nm=String(name||f.name||"document.pdf");
+      if(arr.length>1) nm=nm.replace(/(\.[^.\/]+)?$/,function(ext){ return "-"+(i+1)+(ext||""); });
+      try{
+        var url=URL.createObjectURL(f), a=document.createElement("a");
+        a.href=url; a.download=nm; document.body.appendChild(a); a.click();
+        setTimeout(function(){ try{ URL.revokeObjectURL(url); }catch(e){} if(a.parentNode) a.remove(); },20000);
+      }catch(e){ console.warn("igShareDownload failed",e); }
+    });
+  };
+  window.igWhatsAppText=function(text,phone){
+    try{
+      var t=encodeURIComponent(String(text||""));
+      if(!t) return false;
+      var url="https://wa.me/"+(phone?String(phone).replace(/[^0-9]/g,""):"")+"?text="+t;
+      var w=window.open(url,"_blank");
+      return !!w;
+    }catch(e){ return false; }
+  };
+  function warn(msg){ try{ toast(msg,"warn"); }catch(e){ console.warn(msg); } }
+  /* المشاركة نفسها: لازم تتنادى والمستخدم لسه داس. أي فشل -> تنزيل الملف + رسالة واضحة. */
+  window.igShareFiles=function(files,opts){
+    opts=opts||{};
+    var arr=(Array.isArray(files)?files:[files]).filter(Boolean);
+    if(!arr.length){ if(opts.emptyMsg) try{ toast(opts.emptyMsg,"err"); }catch(e){} return Promise.resolve(false); }
+    var title=opts.title||arr[0].name||"", text=opts.text||"", name=opts.fileName||arr[0].name||"document.pdf";
+    var can=false;
+    try{ can=!!(navigator.share&&navigator.canShare&&navigator.canShare({files:arr})); }catch(e){ can=false; }
+    if(!can){
+      window.igShareDownload(arr,name);
+      var opened=opts.text?window.igWhatsAppText(opts.text,opts.phone):false;
+      warn(opened
+        ? "المشاركة المباشرة مش متاحة في المتصفح ده — نزّلنا الملف وفتحنا واتساب بالرسالة"
+        : "المشاركة المباشرة مش متاحة في المتصفح ده — تم تنزيل الملف، تقدر تبعته من واتساب");
+      if(typeof opts.onDone==="function") opts.onDone(false);
+      return Promise.resolve(false);
+    }
+    var pr;
+    try{ pr=navigator.share({files:arr,title:title,text:text}); }
+    catch(e){ pr=Promise.reject(e); }
+    return Promise.resolve(pr).then(function(){
+      if(opts.okMsg!==false) try{ toast(opts.okMsg||"تمت المشاركة ✓","ok"); }catch(e){}
+      if(typeof opts.onDone==="function") opts.onDone(true);
+      return true;
+    }).catch(function(err){
+      if(err&&err.name==="AbortError"){ if(typeof opts.onDone==="function") opts.onDone(false); return false; }
+      window.igShareDownload(arr,name);
+      warn(err&&err.name==="NotAllowedError"
+        ? "المتصفح محتاج دوسة جديدة على زرار «مشاركة» — الملف اتنزل، واضغط الزرار تاني وهتفتح قائمة المشاركة فورًا"
+        : "تعذّرت المشاركة — تم تنزيل الملف، تقدر تبعته من واتساب");
+      if(typeof opts.onDone==="function") opts.onDone(false);
+      return false;
+    });
+  };
+  /* مشاركة بعد تجهيز: بتشوف الكاش الأول (دوسة فورية)، وإلا بتجهّز وتشارك */
+  window.igShareAfterBuild=async function(key,build,opts){
+    opts=opts||{};
+    var ready=window.igShareTake(key);
+    if(ready) return window.igShareFiles(ready,opts);
+    var res;
+    try{ res=await build(); }
+    catch(e){ if(typeof opts.onError==="function") opts.onError(e); return false; }
+    var arr=(Array.isArray(res)?res:[res]).filter(Boolean);
+    if(!arr.length){ if(typeof opts.onError==="function") opts.onError(new Error("لا يوجد ملف للمشاركة")); return false; }
+    window.igSharePut(key,arr);
+    return window.igShareFiles(arr,opts);
+  };
+})();
+</script>
+
