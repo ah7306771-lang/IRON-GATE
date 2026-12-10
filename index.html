@@ -30697,6 +30697,7 @@ function viewSaleOrderBase(){
     <div style="margin-right:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
       ${soPricingAllowed()?`<div class="so-flag-fld"><label class="so-switch" for="soPricingSw" title="إظهار سعر الوحدة للبيع وبيانات التسعير لكل صنف وإجمالي الأمر (اختياري)"><input type="checkbox" id="soPricingSw" ${soPricingOn(d)?"checked":""} onchange="soTogglePricing(this.checked)"><span class="so-switch-track"></span><span class="so-switch-txt">التسعير (اختياري)</span></label></div>`:""}
       <button class="btn ghost sm so-cols-control" type="button" onclick="soColsOpen()" title="إظهار وإخفاء أعمدة الأصناف وضبط عرضها">▥ ضبط الأعمدة</button>
+      <button class="btn ghost sm so-ocr-btn" type="button" onclick="soOcrOpen()" title="استيراد الأصناف من صورة ورقة (مطبوعة أو بخط اليد)" aria-label="استيراد صورة">📷</button>
       <button class="btn sm" onclick="soAddItem()">+ إضافة صنف</button>
     </div>
   </div><div class="body so-pr-wrap ${soPricingOn(d)?"so-pr-on":""} so-dm-${soDiscModeRaw(d)}" id="soPrWrap">
@@ -36482,7 +36483,7 @@ function settlementOpenAssistanceModal(customerList, idx){
     // نفذ التوزيع: كل مبلغ يُسجَّل كتسكين مستقل ليظهر منفصلًا في الأقساط
     const openReceipts = (state.treasuryEntries||[])
       .filter(e=>e.direction==="in" && String(e.customer||"").trim()===String(customer).trim() && (e.method!=="bank"||e.status==="collected"||e.status==="endorsed") && e.status!=="returned")
-      .filter(e=>{ const used=(e.allocations||[]).reduce((s,a)=>s+(+a.amount||0),0); return (+e.amount||0) - used > 0.009; })
+      .filter(e=>{ const used=(e.allocations||[]).reduce((s,a)=>s+(+a.amount||0),0)+settlementIgAllocated(e); return (+e.amount||0) - used > 0.009; })   /* gz92: المتاح بيشمل تسكينات وحدة المبيعات كمان */
       .sort((a,b)=>String(a.date||"").localeCompare(String(b.date||"")));
     let totalApplied=0;
     picks.forEach(p=>{
@@ -36490,7 +36491,7 @@ function settlementOpenAssistanceModal(customerList, idx){
         let need = v;
         for(const e of openReceipts){
           if(need<=0.009) break;
-          const used = (e.allocations||[]).reduce((s,a)=>s+(+a.amount||0),0);
+          const used = (e.allocations||[]).reduce((s,a)=>s+(+a.amount||0),0)+settlementIgAllocated(e);
           const avail = Math.max(0, (+e.amount||0) - used);
           if(avail<=0.009) continue;
           const take = Math.min(need, avail);
@@ -36500,6 +36501,7 @@ function settlementOpenAssistanceModal(customerList, idx){
         }
       });
     });
+    try{ audit("tx_allocate_manual",`تسكين مساعدة يدوي للعميل "${customer}" بإجمالي ${fmt(totalApplied)} على ${picks.length} قسط`); }catch(_){}
     saveState();
     toast(`تم تسكين ${fmt(totalApplied)} لـ ${customer}`,"ok");
     setTimeout(()=>settlementOpenAssistanceModal(customerList, i+1), 50);
@@ -82568,6 +82570,272 @@ html body:not(#_) #app main .topbar .tb-user-btn{padding:0!important;border:0!im
   html body:not(#_) #app main .topbar .ap-menus .ap-m>button .ap-mi{display:none!important}
 }
 </style>
+<style id="gz92-topbar-menus-wrap">
+/* gz92: شريط القوايم العلوية (الملفات الرئيسية / البيانات الأساسية / التقارير) كان بيتضغط في نفس صف الهيدر تحت 700px لأن قاعدة nowrap الأحدث بتغلب قاعدة gz61 — رجّعنا اللف ليه صف تحت الهيدر */
+@media(max-width:700px){
+  html body #app main .topbar:not(#_):not(#__):not(#___):not(#____):not(#_____){flex-wrap:wrap!important;row-gap:3px!important;height:auto!important;overflow:visible!important}
+  html body #app main .topbar:not(#_):not(#__):not(#___):not(#____):not(#_____) .ap-menus{flex:1 0 100%!important;order:20!important;width:100%!important;max-width:100%!important}
+}
+</style>
+<style id="gz92-mobile-pack">
+@media screen and (max-width:700px){
+  /* بطاقة حركة العهدة: البيان والتوجيه المحاسبي يلفّوا جوه الكارت */
+  html body #content .cgx-tbl td:not(#_):not(#__):not(.c-act){white-space:normal!important;min-width:0!important;max-width:100%!important;overflow-wrap:anywhere!important;word-break:break-word!important;overflow:visible!important}
+  html body #content .cgx-tbl td .cgx-dir:not(#_):not(#__){min-width:0!important;flex:1 1 0!important;max-width:100%!important;white-space:normal!important;overflow-wrap:anywhere!important}
+  html body #content .cgx-tbl td.c-desc:not(#_):not(#__){flex-wrap:nowrap!important}
+  /* أمر البيع: خصم الصنف جنب المواصفة */
+  html body.page-saleOrder #content #soItemsWrap .so-item-row:not(.so-tot-row):not(#_):not(#__)>.mini.spec{grid-column:span 6!important;order:9!important}
+  html body.page-saleOrder #content #soItemsWrap .so-item-row:not(.so-tot-row):not(#_):not(#__)>.mini.pr-dinp{grid-column:span 6!important;order:9!important}
+  /* خط أصغر شوية في جدول الأصناف والإجماليات */
+  html body.page-saleOrder #content #soItemsWrap .so-item-row:not(.so-tot-row):not(#_):not(#__) .inp,
+  html body.page-saleOrder #content #soItemsWrap .so-item-row:not(.so-tot-row):not(#_):not(#__) select{font-size:12.5px!important}
+  html body.page-saleOrder #content #soItemsWrap .so-item-row:not(.so-tot-row):not(#_):not(#__) .mini label{font-size:10px!important}
+  html body.page-saleOrder #content #soItemsWrap .so-tot-row:not(#_):not(#__) .mini b,
+  html body.page-saleOrder #content #soItemsWrap .so-tot-row:not(#_):not(#__) .mini{font-size:12px!important}
+  html body.page-saleOrder #content #soItemsWrap .so-tot-row:not(#_):not(#__) .so-tot-lbl{font-size:12px!important}
+  html body.page-saleOrder #content #soItemsWrap .so-tot-row:not(#_):not(#__) input,
+  html body.page-saleOrder #content #soItemsWrap .so-tot-row:not(#_):not(#__) select{font-size:12px!important}
+}
+
+/* gz92: مجموعة الموبايل (بنود 1 و3 و4 و5 و6 و11) - أقل من 901px فقط */
+@media screen and (max-width:900px){
+  /* 1) عروض السعر: كروت الأرقام 2 في السطر، ارتفاع 56 */
+  html body.page-quoteList #content .kpis:not(#_):not(#__):not(#___):not(#____):not(#_____){display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:8px!important}
+  html body.page-quoteList #content .kpis:not(#_):not(#__):not(#___):not(#____):not(#_____)>.kpi{height:56px!important;min-height:56px!important;padding:6px 10px!important;box-sizing:border-box!important;display:flex!important;flex-direction:column!important;justify-content:center!important}
+  /* 4 + 11) المقبوضات والمدفوعات: كروت الأرقام 3 في السطر بنفس الشكل (بدون كارت وحيد) */
+  html body.page-receipts #content .tx-kpis-top:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-payments #content .tx-kpis-top:not(#_):not(#__):not(#___):not(#____):not(#_____){display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:6px!important}
+  html body.page-receipts #content .tx-kpis-top:not(#_):not(#__):not(#___):not(#____):not(#_____)>.kpi,
+html body.page-payments #content .tx-kpis-top:not(#_):not(#__):not(#___):not(#____):not(#_____)>.kpi{height:56px!important;min-height:56px!important;padding:6px 8px!important;box-sizing:border-box!important;display:flex!important;flex-direction:column!important;justify-content:center!important}
+  html body.page-receipts #content .tx-kpis-top:not(#_):not(#__):not(#___):not(#____):not(#_____)>.kpi .lbl,
+html body.page-payments #content .tx-kpis-top:not(#_):not(#__):not(#___):not(#____):not(#_____)>.kpi .lbl{font-size:10.5px!important}
+  html body.page-receipts #content .tx-kpis-top:not(#_):not(#__):not(#___):not(#____):not(#_____)>.kpi .val,
+html body.page-payments #content .tx-kpis-top:not(#_):not(#__):not(#___):not(#____):not(#_____)>.kpi .val{font-size:12px!important}
+  /* 4) الفلتر: علامة × في نفس سطر البحث */
+  html body.page-receipts #content .tx-filters:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-payments #content .tx-filters:not(#_):not(#__):not(#___):not(#____):not(#_____){grid-template-columns:repeat(6,minmax(0,1fr))!important}
+  html body.page-receipts #content .tx-filters:not(#_):not(#__):not(#___):not(#____):not(#_____)>*,
+html body.page-payments #content .tx-filters:not(#_):not(#__):not(#___):not(#____):not(#_____)>*{grid-column:span 3!important}
+  html body.page-receipts #content .tx-filters:not(#_):not(#__):not(#___):not(#____):not(#_____)>.tx-f-q,
+html body.page-payments #content .tx-filters:not(#_):not(#__):not(#___):not(#____):not(#_____)>.tx-f-q{grid-column:span 5!important;order:0!important}
+  html body.page-receipts #content .tx-filters:not(#_):not(#__):not(#___):not(#____):not(#_____)>.tx-icbtn,
+html body.page-payments #content .tx-filters:not(#_):not(#__):not(#___):not(#____):not(#_____)>.tx-icbtn{grid-column:span 1!important;order:1!important;height:32px!important;min-height:32px!important;padding:0!important}
+  html body.page-receipts #content .tx-filters:not(#_):not(#__):not(#___):not(#____):not(#_____)>:not(.tx-f-q):not(.tx-icbtn),
+html body.page-payments #content .tx-filters:not(#_):not(#__):not(#___):not(#____):not(#_____)>:not(.tx-f-q):not(.tx-icbtn){order:2!important}
+  /* 5 + 6) مقاسات موحدة في الشاشات دي: خانة 32، زر 34، خط 12 */
+  html body.page-quoteList #content .filters input.inp:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-quoteList #content .filters select.inp:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-quoteList #content .filters .ms-dd>summary:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-quoteList #content .tx-filters input.inp:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-quoteList #content .tx-filters select.inp:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-quoteList #content .tx-filters .ms-dd>summary:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-quoteList #content .p1-controls input.inp:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-quoteList #content .p1-controls select.inp:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-quoteList #content .p1-controls .ms-dd>summary:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-receipts #content .filters input.inp:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-receipts #content .filters select.inp:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-receipts #content .filters .ms-dd>summary:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-receipts #content .tx-filters input.inp:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-receipts #content .tx-filters select.inp:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-receipts #content .tx-filters .ms-dd>summary:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-receipts #content .p1-controls input.inp:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-receipts #content .p1-controls select.inp:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-receipts #content .p1-controls .ms-dd>summary:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-payments #content .filters input.inp:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-payments #content .filters select.inp:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-payments #content .filters .ms-dd>summary:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-payments #content .tx-filters input.inp:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-payments #content .tx-filters select.inp:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-payments #content .tx-filters .ms-dd>summary:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-payments #content .p1-controls input.inp:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-payments #content .p1-controls select.inp:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-payments #content .p1-controls .ms-dd>summary:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-purchaseInvoices #content .filters input.inp:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-purchaseInvoices #content .filters select.inp:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-purchaseInvoices #content .filters .ms-dd>summary:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-purchaseInvoices #content .tx-filters input.inp:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-purchaseInvoices #content .tx-filters select.inp:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-purchaseInvoices #content .tx-filters .ms-dd>summary:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-purchaseInvoices #content .p1-controls input.inp:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-purchaseInvoices #content .p1-controls select.inp:not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-purchaseInvoices #content .p1-controls .ms-dd>summary:not(#_):not(#__):not(#___):not(#____):not(#_____){height:32px!important;min-height:32px!important;font-size:12px!important;box-sizing:border-box!important}
+  html body.page-quoteList #content .filters .btn:not(.igx-b):not(.igx-bx):not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-quoteList #content .tx-filters .btn:not(.igx-b):not(.igx-bx):not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-quoteList #content .p1-controls .btn:not(.igx-b):not(.igx-bx):not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-receipts #content .filters .btn:not(.igx-b):not(.igx-bx):not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-receipts #content .tx-filters .btn:not(.igx-b):not(.igx-bx):not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-receipts #content .p1-controls .btn:not(.igx-b):not(.igx-bx):not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-payments #content .filters .btn:not(.igx-b):not(.igx-bx):not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-payments #content .tx-filters .btn:not(.igx-b):not(.igx-bx):not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-payments #content .p1-controls .btn:not(.igx-b):not(.igx-bx):not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-purchaseInvoices #content .filters .btn:not(.igx-b):not(.igx-bx):not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-purchaseInvoices #content .tx-filters .btn:not(.igx-b):not(.igx-bx):not(#_):not(#__):not(#___):not(#____):not(#_____),
+html body.page-purchaseInvoices #content .p1-controls .btn:not(.igx-b):not(.igx-bx):not(#_):not(#__):not(#___):not(#____):not(#_____){height:34px!important;min-height:34px!important;font-size:12px!important}
+  /* 3) فواتير المشتريات: الأزرار أيقونات في صف والفلاتر عمودين */
+  html body.page-purchaseInvoices #content .p1-compact-row:not(#_):not(#__):not(#___):not(#____):not(#_____){display:grid!important;grid-template-columns:repeat(8,minmax(0,1fr))!important;gap:6px!important;align-items:end!important;flex-wrap:nowrap!important}
+  html body.page-purchaseInvoices #content .p1-compact-row:not(#_):not(#__):not(#___):not(#____):not(#_____)>.p1-search-box{grid-column:1/-1!important;width:auto!important;max-width:none!important}
+  html body.page-purchaseInvoices #content .p1-compact-row:not(#_):not(#__):not(#___):not(#____):not(#_____)>.p1-search-box .p1-search{width:100%!important;max-width:none!important}
+  html body.page-purchaseInvoices #content .p1-compact-row:not(#_):not(#__):not(#___):not(#____):not(#_____)>.p1-filter{grid-column:span 4!important;width:auto!important;max-width:none!important;flex:none!important;min-width:0!important}
+  html body.page-purchaseInvoices #content .p1-compact-row:not(#_):not(#__):not(#___):not(#____):not(#_____)>.igx-b,
+  html body.page-purchaseInvoices #content .p1-compact-row:not(#_):not(#__):not(#___):not(#____):not(#_____)>.igx-bx{grid-column:span 1!important;width:auto!important;max-width:none!important;min-width:0!important;padding:0!important;font-size:0!important;line-height:0!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;flex:none!important}
+  html body.page-purchaseInvoices #content .p1-compact-row:not(#_):not(#__):not(#___):not(#____):not(#_____)>.igx-b::before,
+  html body.page-purchaseInvoices #content .p1-compact-row:not(#_):not(#__):not(#___):not(#____):not(#_____)>.igx-bx::before{font-size:16px!important;line-height:1!important}
+  html body.page-purchaseInvoices #content .p1-compact-row:not(#_):not(#__):not(#___):not(#____):not(#_____)>.igx-bn:first-of-type::before{content:"✕"}
+  html body.page-purchaseInvoices #content .p1-compact-row:not(#_):not(#__):not(#___):not(#____):not(#_____)>.igx-bg::before{content:"＋"}
+  html body.page-purchaseInvoices #content .p1-compact-row:not(#_):not(#__):not(#___):not(#____):not(#_____)>.igx-bn:not(:first-of-type)::before{content:"↻"}
+  html body.page-purchaseInvoices #content .p1-compact-row:not(#_):not(#__):not(#___):not(#____):not(#_____)>.igx-bx::before{content:"⤓"}
+}
+</style>
+<style id="gz93-so-ocr-css">
+html body #content .head .so-ocr-btn:not(#_):not(#__):not(#___){width:34px!important;min-width:34px!important;max-width:34px!important;height:34px!important;min-height:34px!important;flex:0 0 34px!important;padding:0!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;font-size:16px!important;line-height:1!important}
+.so-ocr-ov{position:fixed;inset:0;z-index:100000;background:rgba(15,42,82,.55);display:flex;align-items:flex-end;justify-content:center}
+.so-ocr-box{background:#fff;width:100%;max-width:760px;max-height:92vh;overflow:auto;border-radius:14px 14px 0 0;padding:12px 12px 16px;border-top:3px solid #d4a017;direction:rtl}
+@media(min-width:701px){.so-ocr-ov{align-items:center}.so-ocr-box{border-radius:14px}}
+.so-ocr-box h3{margin:0 0 8px;color:#0f2a52;font-size:15px}
+.so-ocr-act{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.so-ocr-act .btn{min-height:34px;font-size:12px}
+.so-ocr-msg{font-size:12px;color:#5b6b82;margin:6px 0}
+.so-ocr-msg.err{color:#c0392b;font-weight:700}
+.so-ocr-row{border:1px solid #e1e6ed;border-radius:10px;padding:8px;margin:0 0 8px;background:#fff}
+.so-ocr-row.low{background:#fffaf0;border-color:#f0d58a}
+.so-ocr-row .rd{font-size:12px;color:#33445c;margin-bottom:6px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.so-ocr-row .rd b{color:#0f2a52}
+.so-ocr-row .gr{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr);gap:6px}
+.so-ocr-row .gr .inp,.so-ocr-row .gr select{height:32px;font-size:12px;min-width:0;box-sizing:border-box}
+.so-ocr-warn{font-size:11px;color:#c0392b;margin-top:4px}
+.so-ocr-thumb{max-width:100%;max-height:120px;border-radius:8px;border:1px solid #e1e6ed;margin-top:6px}
+</style>
+<script id="gz93-so-ocr">
+(function(){
+  var S={rows:[],img:null};
+  function norm(s){
+    s=String(s==null?"":s).toLowerCase();
+    s=s.replace(/[\u064B-\u065F\u0670\u0640]/g,"").replace(/[أإآ]/g,"ا").replace(/ة/g,"ه").replace(/ى/g,"ي").replace(/ؤ/g,"و").replace(/ئ/g,"ي");
+    s=s.replace(/[٠-٩]/g,function(d){return String(d.charCodeAt(0)-1632)}).replace(/[۰-۹]/g,function(d){return String(d.charCodeAt(0)-1776)});
+    s=s.replace(/ملم|مللي|\bmm\b|\bم\.?م\b/g," مم ").replace(/[^a-z0-9\u0621-\u064A.]+/g," ");
+    return s.replace(/\s+/g," ").trim();
+  }
+  var STOP={"حديد":1,"مم":1,"طن":1,"كيلو":1};
+  function toks(s){ return norm(s).split(" ").filter(function(t){return t&&!STOP[t]}); }
+  function nums(s){ return (norm(s).match(/\d+(?:\.\d+)?/g)||[]).map(function(x){return String(parseFloat(x))}); }
+  function lev(a,b){
+    if(a===b) return 0; if(!a.length) return b.length; if(!b.length) return a.length;
+    var p=[],i,j; for(j=0;j<=b.length;j++) p[j]=j;
+    for(i=1;i<=a.length;i++){ var c=[i]; for(j=1;j<=b.length;j++){ c[j]=Math.min(p[j]+1,c[j-1]+1,p[j-1]+(a[i-1]===b[j-1]?0:1)); } p=c; }
+    return p[b.length];
+  }
+  function score(read,cand){
+    var a=norm(read),b=norm(cand); if(!a||!b) return 0;
+    var ta=toks(read),tb=toks(cand),na=nums(read),nb=nums(cand);
+    var inter=0; ta.forEach(function(t){ if(tb.indexOf(t)>=0) inter++; });
+    var jac=(ta.length||tb.length)?inter/(ta.length+tb.length-inter||1):0;
+    var L=1-lev(a,b)/Math.max(a.length,b.length);
+    var numScore=1; if(na.length&&nb.length){ numScore=na.some(function(x){return nb.indexOf(x)>=0})?1:0; } else if(na.length!==nb.length){ numScore=.6; }
+    var sc=(0.45*jac+0.35*L+0.2*numScore);
+    if(na.length&&nb.length&&!numScore) sc*=.5;
+    return sc;
+  }
+  function names(){ try{ return itemNames().slice(); }catch(e){ return (state.diameters||[]).slice(); } }
+  function suggest(read){
+    var all=names().map(function(n){return {n:n,s:score(read,n)}}).sort(function(x,y){return y.s-x.s});
+    return all.slice(0,3);
+  }
+  function esc(s){ return escapeHtml(String(s==null?"":s)); }
+  function ov(){ var o=document.getElementById("soOcrOv"); if(!o){ o=document.createElement("div"); o.id="soOcrOv"; o.className="so-ocr-ov"; o.addEventListener("click",function(e){ if(e.target===o) window.soOcrClose(); }); document.body.appendChild(o); } return o; }
+  window.soOcrClose=function(){ var o=document.getElementById("soOcrOv"); if(o) o.remove(); S={rows:[],img:null}; };
+  window.soOcrOpen=function(){
+    if(typeof soDraft==="undefined"||!soDraft) return toast("افتح أمر بيع الأول","err");
+    var o=ov();
+    o.innerHTML='<div class="so-ocr-box"><h3>📷 استيراد أصناف من صورة</h3>'
+      +'<div class="so-ocr-msg">صوّر الورقة (مطبوعة أو بخط اليد) أو اختار صورة. القراءة بتتم بالذكاء الاصطناعي، وأنت اللي بتراجع وتختار قبل الإضافة.</div>'
+      +'<div class="so-ocr-act"><button type="button" class="btn" onclick="soOcrPick(true)">📷 تصوير</button><button type="button" class="btn ghost" onclick="soOcrPick(false)">🖼 اختيار ملف</button><button type="button" class="btn ghost" onclick="soOcrClose()">إغلاق</button></div>'
+      +'<div id="soOcrBody"></div></div>';
+  };
+  window.soOcrPick=function(cam){
+    var i=document.createElement("input"); i.type="file"; i.accept="image/*"; if(cam) i.setAttribute("capture","environment");
+    i.onchange=function(){ var f=i.files&&i.files[0]; if(f) soOcrRun(f); };
+    i.click();
+  };
+  function shrink(file){
+    return new Promise(function(res,rej){
+      var url=URL.createObjectURL(file), im=new Image();
+      im.onload=function(){
+        var M=1800,w=im.naturalWidth,h=im.naturalHeight,k=Math.min(1,M/Math.max(w,h));
+        var c=document.createElement("canvas"); c.width=Math.round(w*k); c.height=Math.round(h*k);
+        c.getContext("2d").drawImage(im,0,0,c.width,c.height); URL.revokeObjectURL(url);
+        var d=c.toDataURL("image/jpeg",0.85); res({b64:d.split(",")[1],url:d});
+      };
+      im.onerror=function(){ URL.revokeObjectURL(url); rej(new Error("مش قادر أفتح الصورة")); };
+      im.src=url;
+    });
+  }
+  function setBody(h){ var b=document.getElementById("soOcrBody"); if(b) b.innerHTML=h; }
+  window.soOcrRun=async function(file){
+    try{
+      setBody('<div class="so-ocr-msg">⏳ بجهّز الصورة…</div>');
+      var im=await shrink(file); S.img=im.url;
+      setBody('<img class="so-ocr-thumb" src="'+im.url+'"><div class="so-ocr-msg">⏳ بقرأ الصورة، ثواني…</div>');
+      var r=await sb.functions.invoke("sales-order-ocr",{body:{image:im.b64,mime:"image/jpeg"}});
+      if(r.error||!r.data||r.data.error) throw new Error((r.data&&r.data.error)||(r.error&&r.error.message)||"فشلت القراءة");
+      var items=r.data.items||[];
+      if(!items.length){ setBody('<img class="so-ocr-thumb" src="'+im.url+'"><div class="so-ocr-msg err">مفيش أصناف اتقرت من الصورة. جرّب صورة أوضح.</div>'); return; }
+      S.rows=items.map(function(x){
+        var sg=suggest(x.name+" "+(x.spec||"")), best=sg[0]||{n:"",s:0};
+        var cur=best.n, unitWarn="";
+        var ro={read:x,sg:sg,pick:best.s>=0.35?cur:"",qty:x.qty,spec:x.spec||"",on:false,warn:""};
+        if(ro.pick){ try{ var tmp={}; uomApplyDefault(tmp,ro.pick,true); var dn=uomLineName(ro.pick,tmp); var u=norm(x.unit); if(u&&dn&&norm(dn)!==u&&u.indexOf(norm(dn))<0&&norm(dn).indexOf(u)<0) ro.warn="الوحدة المقروءة ("+x.unit+") غير وحدة الصنف ("+dn+"): راجع الكمية"; }catch(e){} }
+        ro.on=!!ro.pick&&best.s>=0.6&&(x.confidence==null||x.confidence>=0.5)&&!ro.warn&&ro.qty>0;
+        return ro;
+      });
+      renderReview();
+    }catch(e){ setBody((S.img?'<img class="so-ocr-thumb" src="'+S.img+'">':'')+'<div class="so-ocr-msg err">'+esc(e.message||e)+'</div>'); }
+  };
+  function renderReview(){
+    var opts=names();
+    var h='<img class="so-ocr-thumb" src="'+S.img+'"><div class="so-ocr-msg">راجع كل بند واختار الصنف الصح. البنود المحددة بس هتتضاف.</div>';
+    S.rows.forEach(function(ro,i){
+      var x=ro.read, low=!ro.pick||(x.confidence!=null&&x.confidence<0.5)||ro.warn;
+      var sel='<option value="">— اختر الصنف —</option>';
+      var seen={}; ro.sg.forEach(function(s){ if(!seen[s.n]){seen[s.n]=1; sel+='<option value="'+esc(s.n)+'"'+(ro.pick===s.n?" selected":"")+'>★ '+esc(s.n)+'</option>';} });
+      opts.forEach(function(n){ if(!seen[n]) sel+='<option value="'+esc(n)+'"'+(ro.pick===n?" selected":"")+'>'+esc(n)+'</option>'; });
+      h+='<div class="so-ocr-row'+(low?' low':'')+'"><div class="rd"><label><input type="checkbox" '+(ro.on?'checked ':'')+'onchange="soOcrSet('+i+',\'on\',this.checked)"> </label><span>مقروء: <b>'+esc(x.name)+'</b>'+(x.spec?' · '+esc(x.spec):'')+' · '+esc(x.qty)+' '+esc(x.unit||'')+(x.price!=null?' · سعر '+esc(x.price):'')+'</span></div>'
+        +'<div class="gr"><select class="inp" onchange="soOcrSet('+i+',\'pick\',this.value)">'+sel+'</select>'
+        +'<input class="inp num" type="number" min="0" step="0.001" value="'+esc(ro.qty)+'" onchange="soOcrSet('+i+',\'qty\',this.value)" aria-label="الكمية">'
+        +'<input class="inp" value="'+esc(ro.spec)+'" onchange="soOcrSet('+i+',\'spec\',this.value)" aria-label="المواصفة"></div>'
+        +(ro.warn?'<div class="so-ocr-warn">'+esc(ro.warn)+'</div>':'')+'</div>';
+    });
+    h+='<div class="so-ocr-act"><button type="button" class="btn" onclick="soOcrApply()">إضافة المحدد</button><button type="button" class="btn ghost" onclick="soOcrClose()">إلغاء</button></div>';
+    setBody(h);
+  }
+  window.soOcrSet=function(i,k,v){
+    var ro=S.rows[i]; if(!ro) return;
+    if(k==="qty") ro.qty=parseFloat(v)||0; else ro[k]=v;
+    if(k==="pick"){ ro.warn=""; if(v) ro.on=true; renderReview(); }
+  };
+  window.soOcrApply=function(){
+    if(typeof soDraft==="undefined"||!soDraft) return;
+    var sel=S.rows.filter(function(r){return r.on});
+    if(!sel.length) return toast("حدد بند واحد على الأقل","err");
+    var bad=sel.filter(function(r){return !r.pick||!(r.qty>0)});
+    if(bad.length) return toast("في بنود محددة من غير صنف أو كمية: كمّلها أو شيل التحديد","err");
+    var names0=names();
+    if(sel.some(function(r){return names0.indexOf(r.pick)<0})) return toast("صنف مش موجود في كروت الأصناف","err");
+    sel.forEach(function(r){
+      var it=null, items=soDraft.items;
+      var last=items[items.length-1];
+      if(last&&!last.diameter&&!(parseFloat(last.qty)>0)) it=last;
+      if(!it){ it={ id:"it-"+Math.random().toString(36).slice(2,8), group:"", diameter:"", qty:"", unitPrice:"", spec:"B500DWR", type:"", notes:"" }; items.push(it); }
+      it.diameter=r.pick; it.group=""; if(r.spec) it.spec=r.spec;
+      uomApplyDefault(it,r.pick); uomSetQty(it,r.pick,r.qty);
+    });
+    var n=sel.length;
+    soRenderItems(); soRenderPreview();
+    try{ soUpdateTotal(); }catch(e){}
+    window.soOcrClose(); toast("اتضاف "+n+" صنف من الصورة، راجع الأمر قبل الحفظ","ok");
+  };
+  window.__soOcrTest={norm:norm,score:score,suggest:suggest};
+})();
+</script>
 <style id="gz63-adv-rep-mobile">
 /* gz63: شريط تقارير السلف يفضل مخفي من فوق على الموبايل (زي gz62) — الديسكتوب زي ما هو */
 @media(max-width:820px){
