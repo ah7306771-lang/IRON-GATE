@@ -1,7 +1,7 @@
 // IRON GATE — Service Worker (PWA + Push Notifications)
 // نسخة كاملة تجمع الـcaching وإشعارات الـpush في ملف واحد
 
-const CACHE = 'irongate-v4';  // v4: لوجو الشركة + زرارين في الإشعار + الإشعار الجديد يحل مكان القديم ويرن. v3: إصلاح الإشعارات اللي كانت بتمسح بعضها + الدوس على الإشعار يفتح المستند
+const CACHE = (function(){ try{ var v = new URL(self.location.href).searchParams.get('v'); return 'irongate-' + (v || 'v5'); }catch(_){ return 'irongate-v5'; } })();  // v5: اسم الكاش بيتغيّر من ?v= في رابط الـsw (fallback irongate-v5)  // v4: لوجو الشركة + زرارين في الإشعار + الإشعار الجديد يحل مكان القديم ويرن. v3: إصلاح الإشعارات اللي كانت بتمسح بعضها + الدوس على الإشعار يفتح المستند
 const SHELL = ['./', './index.html', './manifest.json', './icons/icon-192.png', './icons/icon-512.png'];
 
 self.addEventListener('install', e => {
@@ -11,7 +11,7 @@ self.addEventListener('install', e => {
 self.addEventListener('activate', e => {
   e.waitUntil(
     caches.keys()
-      .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+      .then(keys => Promise.all(keys.filter(k => k !== CACHE && (/^irongate-/.test(k) || /^iron-gate-/.test(k))).map(k => caches.delete(k))))  // v5: بيمسح كاشات التطبيق بس — ig-pending-v1 مش بيتلمس
       .then(() => self.clients.claim())
   );
 });
@@ -20,8 +20,11 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
+  // v5: index.html و './' (وأي تنقّل) بيتجابوا بـcache:'reload' عشان كاش المتصفح مايخدمش نسخة قديمة
+  var _u = new URL(req.url);
+  var _isDoc = req.mode === 'navigate' || /\/$/.test(_u.pathname) || /\/index\.html?$/i.test(_u.pathname);
   e.respondWith(
-    fetch(req)
+    (_isDoc ? fetch(new Request(req.url, { cache: 'reload' })) : fetch(req))
       .then(res => {
         if (res && res.ok && res.type === 'basic') {
           const copy = res.clone();
