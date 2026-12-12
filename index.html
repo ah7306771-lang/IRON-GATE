@@ -8362,3 +8362,112 @@ if(typeof syncTreasury==="function"){var _st=syncTreasury;syncTreasury=async fun
   }catch(e){}
 })();
 </script>
+<script id="gz91-sw-update-js">
+(function(){
+  "use strict";
+  /* gz94: إلغاء التحديث/الـreload التلقائي بالكامل.
+     البلوك القديم (gz91) كان بيعمل postMessage SKIP_WAITING + location.reload على controllerchange،
+     فأي نسخة جديدة من sw.js كانت بتعيد تحميل الصفحة في نص الشغل أو نص الدخول → الجلسة تتلخبط.
+     دلوقتي: مفيش تسجيل SW من هنا، ومفيش reload تلقائي. البرومبت الأصلي في التطبيق هو اللي بيتحكم،
+     والـreload بيحصل بس لما المستخدم يضغط «حدّث دلوقتي». */
+  try{ window.__igSwNoAutoReload = 1; }catch(e){}
+})();
+</script>
+
+<script id="gz92-company-header-js">
+(function(){
+  "use strict";
+  /* gz93: الهيدر بيتبعت دايمًا (حتى "*") — والسياسة هي اللي بتسمح بالكل للأدمن/المجمّع */
+  /* gz92: مزامنة profiles.default_company مع الشركة اللي المستخدم داخل بيها (بعد الدخول، لأن قبل الدخول مفيش صلاحية) */
+  var done=false;
+  function syncDefaultCompany(){
+    try{
+      if(done) return;
+      if(typeof currentUser==="undefined"||!currentUser||currentUser.no==null) return;
+      if(typeof CUR_CO==="undefined"||!CUR_CO||CUR_CO==="*") return;
+      if(typeof sb==="undefined"||!sb) return;
+      done=true;
+      sb.from("profiles").select("default_company").eq("user_no",currentUser.no).maybeSingle().then(function(r){
+        try{
+          var cur=(r&&r.data)?r.data.default_company:null;
+          if(String(cur||"")!==String(CUR_CO)){
+            sb.from("profiles").update({default_company:CUR_CO}).eq("user_no",currentUser.no).then(function(){},function(){});
+          }
+        }catch(e){}
+      },function(){ done=false; });
+    }catch(e){}
+  }
+  setTimeout(syncDefaultCompany,4000);
+  setTimeout(syncDefaultCompany,9000);
+  setTimeout(syncDefaultCompany,15000);
+})();
+</script>
+<script id="gz94-auth-guard-js">
+(function(){
+  "use strict";
+  /* gz94: حماية الجلسة.
+     لو أي قراءة REST رجّعت 401: بنجدّد الجلسة مرة واحدة، ونعيد الطلب مرة واحدة بالتوكن الجديد.
+     لو التجديد فشل: شاشة الدخول وبنوقف — مفيش إعادة تحميل جداول. */
+  if (window.__igAuthGuard) return;
+  window.__igAuthGuard = 1;
+  if (typeof sb === "undefined" || !sb || !sb.auth) return;
+  var origFetch = window.fetch;
+  if (typeof origFetch !== "function") return;
+  var pending = null, dead = false;
+  function isRest(u){ return /\/rest\/v1\//i.test(String(u || "")); }
+  function showLogin(msg){
+    try{
+      var app = document.getElementById("app");
+      if (app) app.style.display = "none";
+      var lg = document.getElementById("login");
+      if (lg){ lg.style.visibility = "visible"; if (lg.style.display === "none") lg.style.display = "flex"; }
+      if (typeof hideBoot === "function") hideBoot();
+      if (typeof loginErr === "function") loginErr(msg || "انتهت الجلسة — سجّل الدخول من جديد.");
+    }catch(e){}
+  }
+  function refreshOnce(){
+    if (pending) return pending;
+    pending = new Promise(function(resolve){
+      var p;
+      try{ p = sb.auth.refreshSession(); }catch(e){ p = Promise.reject(e); }
+      Promise.resolve(p).then(function(r){
+        pending = null;
+        var tok = r && r.data && r.data.session && r.data.session.access_token;
+        if (!tok){ dead = true; showLogin(); resolve(null); return; }
+        dead = false;
+        resolve(tok);
+      }, function(){ pending = null; dead = true; showLogin(); resolve(null); });
+    });
+    return pending;
+  }
+  function retry(input, init, tok){
+    try{
+      if (typeof input === "string" || (typeof URL !== "undefined" && input instanceof URL)){
+        var o = Object.assign({}, init || {});
+        var h = new Headers((init && init.headers) || {});
+        h.set("Authorization", "Bearer " + tok);
+        o.headers = h;
+        return origFetch.call(window, String(input), o);
+      }
+      var rq = input.clone();
+      var h2 = new Headers(rq.headers);
+      h2.set("Authorization", "Bearer " + tok);
+      return origFetch.call(window, new Request(rq, {headers: h2}));
+    }catch(e){ return Promise.reject(e); }
+  }
+  window.fetch = function(input, init){
+    var url = (typeof input === "string") ? input : ((input && input.url) || "");
+    var pr = origFetch.apply(window, arguments);
+    if (!isRest(url)) return pr;
+    return pr.then(function(res){
+      if (!res) return res;
+      if (res.status !== 401){ if (dead && res.ok) dead = false; return res; }
+      if (dead) return res;
+      return refreshOnce().then(function(tok){
+        if (!tok) return res;
+        return retry(input, init, tok).then(function(r2){ return r2 || res; }, function(){ return res; });
+      });
+    });
+  };
+})();
+</script>
