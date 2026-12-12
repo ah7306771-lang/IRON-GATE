@@ -1,7 +1,7 @@
 // IRON GATE — Service Worker (PWA + Push Notifications)
 // نسخة كاملة تجمع الـcaching وإشعارات الـpush في ملف واحد
 
-const CACHE = 'irongate-v3';  // v3: إصلاح الإشعارات اللي كانت بتمسح بعضها + الدوس على الإشعار يفتح المستند
+const CACHE = 'irongate-v4';  // v4: لوجو الشركة + زرارين في الإشعار + الإشعار الجديد يحل مكان القديم ويرن. v3: إصلاح الإشعارات اللي كانت بتمسح بعضها + الدوس على الإشعار يفتح المستند
 const SHELL = ['./', './index.html', './manifest.json', './icons/icon-192.png', './icons/icon-512.png'];
 
 self.addEventListener('install', e => {
@@ -37,27 +37,68 @@ self.addEventListener('fetch', e => {
 // 🔔 Push Notifications
 // ============================================================
 
+// الصفحة اللي المفروض تتفتح بعد ما التطبيق يحمّل (لو التطبيق كان مقفول وقت الدوس على الإشعار)
+var PENDING_CACHE = 'ig-pending-v1';
+var PENDING_KEY = './__ig_pending_page';
+function setPendingPage(page) {
+  return caches.open(PENDING_CACHE).then(function (c) {
+    return c.put(PENDING_KEY, new Response(JSON.stringify({ page: page, at: Date.now() })));
+  }).catch(function () {});
+}
+function takePendingPage() {
+  return caches.open(PENDING_CACHE).then(function (c) {
+    return c.match(PENDING_KEY).then(function (r) {
+      if (!r) return null;
+      return r.json().then(function (o) {
+        return c.delete(PENDING_KEY).then(function () {
+          // صالحة دقيقتين بس عشان متفتحش صفحة قديمة بعدين
+          return o && o.page && Date.now() - (+o.at || 0) < 120000 ? o.page : null;
+        });
+      });
+    });
+  }).catch(function () { return null; });
+}
+
 self.addEventListener('push', function (event) {
   var d = {};
   try { d = event.data ? event.data.json() : {}; }
   catch (_) { d = { body: event.data ? event.data.text() : '' }; }
   var title = d.title || 'IRON GATE';
   // كل إشعار ليه tag خاص بيه لو السيرفر مبعتش tag، وإلا الإشعارات بتمسح بعضها ويفضل واحد بس
+  // لو السيرفر بعت tag ثابت (زي ملخص المتأخرات)، الجديد بيحل مكان القديم
+  var hasTag = !!d.tag;
   var tag = d.tag || ('ig-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7));
-  event.waitUntil(self.registration.showNotification(title, {
+  var opts = {
     body: d.body || '',
-    icon: './icons/icon-192.png',
+    icon: (typeof d.icon === 'string' && /^https:\/\//.test(d.icon)) ? d.icon : './icons/icon-192.png',
     badge: './icons/icon-192.png',
     tag: tag,
+    renotify: hasTag && d.renotify === true,
     dir: 'rtl',
     lang: 'ar',
-    data: { url: d.url || './' }
-  }));
+    data: { url: d.url || './', page: typeof d.page === 'string' ? d.page : '' }
+  };
+  if (Array.isArray(d.actions)) {
+    opts.actions = d.actions.filter(function (a) {
+      return a && typeof a.action === 'string' && typeof a.title === 'string';
+    }).slice(0, 2).map(function (a) { return { action: a.action, title: a.title }; });
+  }
+  event.waitUntil(
+    self.registration.showNotification(title, opts).catch(function () {
+      // لو اللوجو ما اتحملش لأي سبب، نعرض الإشعار بالأيقونة العادية
+      opts.icon = './icons/icon-192.png';
+      return self.registration.showNotification(title, opts);
+    })
+  );
 });
 
 self.addEventListener('notificationclick', function (event) {
   event.notification.close();
-  var url = (event.notification.data && event.notification.data.url) || './';
+  // زرار «بعدين»: يقفل الإشعار بس، والملخص الجاي هيفكّرك تاني
+  if (event.action === 'later') return;
+  var data = event.notification.data || {};
+  var page = data.page || '';
+  var url = data.url || './';
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (list) {
       for (var i = 0; i < list.length; i++) {
@@ -65,6 +106,10 @@ self.addEventListener('notificationclick', function (event) {
         if ('focus' in c) {
           return c.focus().then(function (cl) {
             if (!cl) return;
+            if (page) {
+              try { cl.postMessage({ type: 'IG_OPEN_PAGE', page: page }); } catch (e) {}
+              return;
+            }
             if (url && url !== './' && 'navigate' in cl) {
               return cl.navigate(url).catch(function () {
                 try { cl.postMessage({ type: 'ig-open-url', url: url }); } catch (e) {}
@@ -74,7 +119,24 @@ self.addEventListener('notificationclick', function (event) {
           });
         }
       }
-      return self.clients.openWindow(url);
+      // التطبيق مقفول: نفتحه، ولما يحمّل ويبعت IG_APP_URL نفتح الصفحة المطلوبة
+      return (page ? setPendingPage(page) : Promise.resolve()).then(function () {
+        return self.clients.openWindow(page ? './index.html' : url);
+      });
     })
   );
+});
+
+// التطبيق بيبعت IG_APP_URL أول ما يحمّل: لو فيه صفحة مستنية من إشعار، نفتحها
+self.addEventListener('message', function (event) {
+  var m = event.data || {};
+  if (m.type !== 'IG_APP_URL' || !event.source) return;
+  var src = event.source;
+  event.waitUntil(takePendingPage().then(function (page) {
+    if (!page) return;
+    var send = function () { try { src.postMessage({ type: 'IG_OPEN_PAGE', page: page }); } catch (e) {} };
+    send();
+    // مرة كمان بعد ما الدخول والبيانات يخلصوا تحميل
+    return new Promise(function (r) { setTimeout(function () { send(); r(); }, 6000); });
+  }));
 });
