@@ -8205,3 +8205,160 @@ window.igV10TxDedupe=dedupe;
 if(typeof syncTreasury==="function"){var _st=syncTreasury;syncTreasury=async function(){try{await dedupe()}catch(e){try{console.warn("[سندات] تعذر مقارنة نسخة السيرفر",e)}catch(_){}}return _st.apply(this,arguments)}}
 })();
 </script>
+<style id="gz87-tx-fill-css">
+@media screen{
+  /* gz87: شاشة التحصيلات/المدفوعات — كارت الجدول ياخد الارتفاع المتاح كله (مفيش فراغ أبيض تحت) */
+  #content .tx-page:has(#txBody){display:flex;flex-direction:column;min-height:0}
+  #content .tx-page:has(#txBody)>.tbl-wrap{flex:1 1 auto;min-height:220px}
+  #content .tx-page:has(#txBody)>.tbl-wrap>table{height:100%}
+  /* صف إجماليات الأعمدة ملزوق في آخر الكارت على كل المقاسات */
+  #content .tx-page:has(#txBody)>.tbl-wrap>table>tfoot td{position:sticky;bottom:0;z-index:3;background:var(--bg-3,#fff6dc)!important;border-top:2px solid var(--gold,#c99724);font-weight:900}
+}
+</style>
+<script id="gz87-tx-fill-js">
+(function(){
+  "use strict";
+  function wrapOf(){ var b=document.getElementById("txBody"); try{ return b&&b.closest?b.closest(".tbl-wrap"):null; }catch(e){ return null; } }
+  function fit(){
+    var w=wrapOf(); if(!w||!w.style) return;
+    if(window.innerWidth<901){ try{ w.style.removeProperty("height"); w.style.removeProperty("max-height"); }catch(e){} return; }
+    var c=document.getElementById("content"); if(!c) return;
+    var cr=c.getBoundingClientRect(), padB=parseFloat(getComputedStyle(c).paddingBottom)||0;
+    var wr=w.getBoundingClientRect();
+    var topOff=wr.top-cr.top+(c.scrollTop||0);
+    var sib=0;
+    if(window.innerWidth>=901){ var n=w.nextElementSibling; while(n){ sib+=n.offsetHeight+8; n=n.nextElementSibling; } }
+    var byContent=c.clientHeight-topOff;
+    var byView=window.innerHeight-cr.top-topOff;
+    var h=Math.max(220, Math.floor(Math.min(byContent,byView)-padB-4-sib));
+    var t=w.scrollTop, l=w.scrollLeft;
+    w.style.setProperty("height",h+"px","important");
+    w.style.setProperty("max-height",h+"px","important");
+    if(w.scrollTop!==t) w.scrollTop=t;
+    if(w.scrollLeft!==l) w.scrollLeft=l;
+  }
+  function burst(){ try{ fit(); }catch(e){} setTimeout(fit,120); setTimeout(fit,400); setTimeout(fit,900); setTimeout(fit,1800); }
+  window.addEventListener("resize",function(){ setTimeout(fit,60); setTimeout(fit,420); });
+  if(typeof window.go==="function"){ var g=window.go; window.go=function(){ var r=g.apply(this,arguments); burst(); return r; }; }
+  if(typeof window.renderTreasury==="function"){ var rt=window.renderTreasury; window.renderTreasury=function(){ var r=rt.apply(this,arguments); setTimeout(fit,60); return r; }; }
+  if(document.readyState!=="loading"){ burst(); } else { document.addEventListener("DOMContentLoaded",burst); }
+  setTimeout(burst,1200);
+})();
+</script>
+<script id="gz88-bank-scope-js">
+(function(){
+  "use strict";
+  var orig=window.txScopeOK;
+  if(typeof orig!=="function") return;
+  window.txScopeOK=function(e){
+    var ok=orig.apply(this,arguments);
+    if(!ok) return false;
+    try{
+      var sc=window.txScope;
+      if(sc!=="bank"&&sc!=="bankAll") return true;          /* النقدي و«الكل» زي ما هم */
+      if(!e) return false;
+      if(e.entryKind==="gl") return true;                    /* قيود الحسابات العامة مش بتتغير */
+      if(e.method==="transfer_supplier") return false;       /* تحويل لمورد = إعادة تصنيف بين طرفين */
+      var t=String(e.treasury||"").trim();
+      if(!t) return false;                                   /* مفيش بنك/خزينة على الحركة */
+      var list=(typeof treasuryAll==="function")?treasuryAll():[];
+      var rec=null;
+      for(var i=0;i<list.length;i++){ if(String(list[i].code)===t){ rec=list[i]; break; } }
+      if(!rec) return true;                                  /* بنك اتشال من القايمة — منخفيهوش */
+      return rec.kind==="bank";
+    }catch(_){ return ok; }
+  };
+})();
+</script>
+<script id="gz89-custody-split-js">
+(function(){
+  "use strict";
+  function curPage(){ try{ return (typeof currentPage!=="undefined")?currentPage:(window.currentPage||""); }catch(e){ return ""; } }
+  /* 1) بند في القايمة الجانبية: تقرير العهد بعد لوحة العهد */
+  try{
+    var grp=null, i;
+    for(i=0;i<navGroups.length;i++){ if(navGroups[i]&&navGroups[i].id==="custody"){ grp=navGroups[i]; break; } }
+    if(grp&&grp.items&&grp.items.length){
+      var items=grp.items, dash=-1, rep=-1, j;
+      for(j=0;j<items.length;j++){
+        if(items[j]&&items[j].id==="custodyDashboard") dash=j;
+        if(items[j]&&items[j].id==="custodyReport") rep=j;
+      }
+      var has=false;
+      for(j=0;j<items.length;j++){ if(items[j]&&items[j].id==="custodyMoves") has=true; }
+      if(!has&&dash>=0) items.splice(dash+1,0,{id:"custodyMoves",icon:"🧾",label:"تقرير العهد"});
+      if(rep>=0) items[rep].label="كشف العهد (بالخزنة)";
+    }
+  }catch(e){}
+  /* 2) رسم الصفحة = نفس لوحة «حركات العهد» بالحرف */
+  function paint(c){
+    if(!c) return;
+    try{
+      if(typeof canView==="function" && !canView("custodyTotal")){ c.innerHTML='<div class="empty"><div class="ic">🔒</div><h3>لا تملك صلاحية عرض تقرير العهد</h3></div>'; return; }
+      var html=(typeof totalView==="function")?totalView(true):"";
+      if(!html){ c.innerHTML='<div class="empty"><div class="ic">💼</div><h3>تعذر تحميل تقرير العهد</h3></div>'; return; }
+      html=html.replace(">حركات العهد</h2>",">تقرير العهد</h2>");
+      c.innerHTML=html;
+      if(typeof bindLedger==="function") bindLedger();
+    }catch(e){ c.innerHTML='<div class="empty"><h3>تعذر عرض تقرير العهد</h3><p>'+String((e&&e.message)||e)+'</p></div>'; }
+  }
+  var _go=window.go;
+  window.go=function(page){
+    if(page==="custodyMoves"){
+      var c=document.getElementById("content");
+      try{ document.getElementById("pageTitle").textContent="تقرير العهد"; document.getElementById("pageCrumb").textContent="حركات العهد مع الفلاتر والطباعة والتصدير"; }catch(e){}
+      var loaded=false;
+      try{ loaded=!!(typeof custodyCache!=="undefined"&&custodyCache&&custodyCache.loaded); }catch(e){}
+      if(loaded){ paint(c); return; }
+      if(c) c.innerHTML='<div class="empty"><div class="ic">💼</div><h3>جاري تحميل بيانات العهد…</h3></div>';
+      try{ custodyLoad().then(function(){ if(curPage()==="custodyMoves") paint(document.getElementById("content")); }); }catch(e){ paint(c); }
+      return;
+    }
+    var r=_go.apply(this,arguments);
+    if(page==="custodyDashboard"){ setTimeout(hidePanel,60); setTimeout(hidePanel,400); setTimeout(hidePanel,1200); }
+    return r;
+  };
+  /* 3) لوحة «حركات العهد» تخرج من لوحة العهد (بقت شاشة لوحدها) */
+  function hidePanel(){
+    try{
+      if(curPage()!=="custodyDashboard") return;
+      var p=document.getElementById("cgxDashPanel"); if(!p) return;
+      var par=p.parentElement;
+      p.remove();
+      if(par && !String(par.textContent||"").trim() && !par.querySelector("table,button,input")) par.remove();
+    }catch(e){}
+  }
+  try{
+    var mo=new MutationObserver(function(){ hidePanel(); });
+    var attach=function(){ var c=document.getElementById("content"); if(c) mo.observe(c,{childList:true,subtree:true}); };
+    if(document.readyState!=="loading") attach(); else document.addEventListener("DOMContentLoaded",attach);
+  }catch(e){}
+})();
+</script>
+<script id="gz90-txfoot-js">
+(function(){
+  "use strict";
+  /* gz90: صف إجمالي واحد تحت جدول الحركة البنكية (كان صفين) — المجموع من الصفوف الظاهرة */
+  function fix(){
+    try{
+      var f=document.getElementById("txFoot"); if(!f) return;
+      var rows=f.querySelectorAll("tr");
+      for(var i=1;i<rows.length;i++){ rows[i].remove(); }
+      if(f.getAttribute("data-gz90")!=="1"){
+        f.setAttribute("data-gz90","1");
+        var r=f.querySelector("tr");
+        if(r&&/الإجمالي \(كل الحركات\)/.test(r.textContent||"")) r.innerHTML=r.innerHTML.replace("الإجمالي (كل الحركات)","الإجمالي (الصفوف الظاهرة)");
+      }
+    }catch(e){}
+  }
+  try{
+    var mo=new MutationObserver(function(){ fix(); });
+    var attach=function(){ var f=document.getElementById("txFoot"); if(f) mo.observe(f,{childList:true,subtree:true}); };
+    var _go=window.go;
+    window.go=function(){ var r=_go.apply(this,arguments); setTimeout(attach,60); setTimeout(attach,400); setTimeout(fix,120); setTimeout(fix,600); return r; };
+    var _rt=window.renderTreasury;
+    if(typeof _rt==="function"){ window.renderTreasury=function(){ var r=_rt.apply(this,arguments); setTimeout(fix,30); setTimeout(fix,200); return r; }; }
+    if(document.readyState!=="loading") attach(); else document.addEventListener("DOMContentLoaded",attach);
+  }catch(e){}
+})();
+</script>
