@@ -16,6 +16,21 @@ self.addEventListener('activate', e => {
   );
 });
 
+
+// stage1 helpers
+var _HASHED = /\/(js\/\d{3}-[0-9a-f]{8}\.js|assets\/[a-z0-9-]+-[0-9a-f]{8}\.webp)$/;
+function _isHashed(href, scope){ return href.indexOf(scope) === 0 && _HASHED.test(href.slice(scope.length - 1)) && href.slice(scope.length).indexOf('/') === href.slice(scope.length).lastIndexOf('/'); }
+function _prune(res, scope){
+  return res.text().then(function(html){
+    var keep = {}; var re = /(js\/\d{3}-[0-9a-f]{8}\.js|assets\/[a-z0-9-]+-[0-9a-f]{8}\.webp)/g, m;
+    while ((m = re.exec(html))) keep[scope + m[1]] = 1;
+    if (!Object.keys(keep).length) return;
+    return caches.open(CACHE).then(function(c){ return c.keys().then(function(ks){
+      return Promise.all(ks.filter(function(k){ return _isHashed(k.url, scope) && !keep[k.url]; }).map(function(k){ return c.delete(k); }));
+    }); });
+  }).catch(function(){});
+}
+
 // network-first: always try the latest version, fall back to cache when offline
 self.addEventListener('fetch', e => {
   const req = e.request;
@@ -23,8 +38,31 @@ self.addEventListener('fetch', e => {
   // v5: index.html و './' (وأي تنقّل) بيتجابوا بـcache:'reload' عشان كاش المتصفح مايخدمش نسخة قديمة
   var _u = new URL(req.url);
   var _isDoc = req.mode === 'navigate' || /\/$/.test(_u.pathname) || /\/index\.html?$/i.test(_u.pathname);
+  // stage1: ملفات js/ و assets/ اسمها فيه بصمة محتواها، فلو اتحفظت مرة مش بتتغير: بتتفتح من الجهاز على طول من غير ما تسأل السيرفر
+  var _scope = self.registration.scope;
+  if (_isHashed(_u.href, _scope)) {
+    e.respondWith(caches.match(req).then(function(hit){
+      return hit || fetch(req).then(function(res){
+        if (res && res.ok && res.type === 'basic') { var cp = res.clone(); caches.open(CACHE).then(function(c){ return c.put(req, cp); }).catch(function(){}); }
+        return res;
+      });
+    }));
+    return;
+  }
+  if (_isDoc) {
+    // بعد ما الصفحة الجديدة توصل: امسح نسخ js/assets القديمة اللي الصفحة دي مابقتش بتستخدمها
+    e.respondWith(fetch(new Request(req.url, { cache: 'reload' })).then(function(res){
+      if (res && res.ok && res.type === 'basic') {
+        var copy = res.clone(), scan = res.clone();
+        caches.open(CACHE).then(function(c){ return c.put(req, copy); }).catch(function(){});
+        e.waitUntil(_prune(scan, _scope));
+      }
+      return res;
+    }).catch(function(){ return caches.match(req).then(function(r){ return r || caches.match('./index.html'); }); }));
+    return;
+  }
   e.respondWith(
-    (_isDoc ? fetch(new Request(req.url, { cache: 'reload' })) : fetch(req))
+    fetch(req)
       .then(res => {
         if (res && res.ok && res.type === 'basic') {
           const copy = res.clone();
