@@ -475,7 +475,7 @@ window.igPoll=function(f,ms){var last=0;return setInterval(function(){var n=Date
 </div>
 </div></div>
 
-<script src="js/020-763fedba.js"></script>
+<script src="js/020-a1113d4a.js"></script>
 <script id="ig-read-share">/* stage1: لو نفس طلب القراءة اتبعت مرتين في نفس اللحظة، بيستنوا رد واحد (كل واحد بياخد نسخته) */
 (function(){
   try{
@@ -4760,10 +4760,41 @@ html body #content#content:not(#_#_#_#_#_#_#_) .cgx.cgm .cgm-acts>button.unpost{
     }finally{try{fr.remove()}catch(e){}}
   }
   window.igAsPrintPdf=asPrintPdf;
+  function mobPdf(){try{return !!(window.matchMedia&&(matchMedia("(max-width:900px)").matches||matchMedia("(pointer:coarse)").matches))}catch(e){return false}}
+  async function vecOd(win){
+    var doc=win.document,ch=[];
+    /* التواريخ: علامات الاتجاه المخفية جوه التاريخ بتخلي محرك النص يقلب ترتيبه، فبنشيلها مؤقتاً عشان يطلع يوم/شهر/سنة */
+    try{var tw=doc.createTreeWalker(doc.body,4,null),n;while((n=tw.nextNode())){
+      if(n.parentElement&&n.parentElement.closest(".report-preview-toolbar,script,style"))continue;
+      var t=n.nodeValue,re=/(\d{1,2})[\u200e\u200f ]*\/[\u200e\u200f ]*(\d{1,2})[\u200e\u200f ]*\/[\u200e\u200f ]*(\d{4})/g;if(!re.test(t))continue;re.lastIndex=0;
+      ch.push([n,t]);n.nodeValue=t.replace(re,"$1/$2/$3");
+    }}catch(e){}
+    /* اسم الشركة بدل العلامة اللي بتتملى وقت الطباعة، وسطر الإجمالي أقصر عشان يدخل في العمود */
+    try{var co="";try{co=(typeof glCurrentCompanyName==="function"&&glCurrentCompanyName())||(state&&state.settings&&(state.settings.companyName||state.settings.company))||""}catch(e){}
+      var tw2=doc.createTreeWalker(doc.body,4,null),m;while((m=tw2.nextNode())){
+        var v=m.nodeValue,nv=v;
+        if(v.indexOf("__IG_COMPANY_BRAND__")>=0)nv=co?nv.replace(/__IG_COMPANY_BRAND__/g,co):nv.replace(/__IG_COMPANY_BRAND__\s*·?\s*/g,"");
+        if(/^\s*الإجمالي العام\s*\(/.test(nv)&&m.parentElement&&m.parentElement.closest("td"))nv=m.parentElement.closest("tr.tot")?"الإجمالي":nv.replace("الإجمالي العام","الإجمالي");
+        if(nv!==v){ch.push([m,v]);m.nodeValue=nv}
+      }}catch(e){}
+    try{var L=await libsVec(win);return await window.igHtmlToVectorPdf(win,L)}
+    finally{ch.forEach(function(x){x[0].textContent=x[1]})}
+  }
+  async function libsVec(win){
+    for(var i=0;i<80;i++){
+      if(window.jspdf&&window.jspdf.jsPDF)return window.jspdf;
+      if(win.jspdf&&win.jspdf.jsPDF)return win.jspdf;
+      await sleep(100);
+    }
+    throw new Error("مكتبة PDF غير متاحة");
+  }
   function hook(){
     var o=window.igReportToPdf;
     if(typeof o!=="function"||o.__igAsPrint)return;
     var f=async function(win){
+      /* r7: على الموبايل تقرير المتأخرات بيطلع PDF نص (سريع، والمشاركة والتحميل بيشتغلوا فورًا) */
+      try{if(win&&isAsPrint(win.document)&&mobPdf()&&typeof window.igHtmlToVectorPdf==="function")return await vecOd(win)}
+      catch(e){console.warn("mobile text pdf failed, trying image",e)}
       try{if(win&&isAsPrint(win.document))return await asPrintPdf(win)}
       catch(e){console.warn("as-print pdf failed, using old builder",e)}
       return o.apply(this,arguments);
